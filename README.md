@@ -27,4 +27,4 @@ Whichever pays more is highlighted with **`★`** so you know instantly whether 
 - **`F8`** — Pause / Resume hover detection
 - **`F9`** — Live OCR debug snapshot (saves `last_capture.png` + `debug.log`)
 - **`F10`** — Scan open **Gun Inspect window** and total **Mechanic's price for the gun + all visible attached mods**
-- **Right-click the `₽` tray icon** — Switch **PvP / PvE**, change Yellow threshold (`15k/20k/25k/30k`), refresh live prices manually (auto-refreshes every **5 minutes**), change opacity, preview tooltip, or exit.
+- **Right-click the `₽` tray icon** — Switch **PvP / PvE**, change Yellow threshold (`15k/20k/25k/30k`), refresh live prices manually (also checks for fresh prices via HTTP ETag on **every item hover/re-hover**), change opacity, preview tooltip, or exit.

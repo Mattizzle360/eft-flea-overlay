@@ -10,6 +10,12 @@ using System.Web.Script.Serialization;
 
 namespace TarkovOverlay
 {
+    public class CatalogRefreshResult
+    {
+        public bool Changed;
+        public List<FleaItemResult> Items;
+    }
+
     public static class TarkovApiService
     {
         private const string BaseUrl = "https://json.tarkov.dev";
@@ -20,13 +26,16 @@ namespace TarkovOverlay
         private class CatalogCache
         {
             public DateTime LoadedUtc;
+            public DateTime LastCheckUtc;
+            public string ItemsETag;
+            public Dictionary<string, string> Translations;
             public List<FleaItemResult> Items;
             public double UsdToRub = 168.0;
             public double EurToRub = 185.0;
         }
 
         private static readonly Dictionary<string, CatalogCache> _catalogs = new Dictionary<string, CatalogCache>();
-        private static readonly Dictionary<string, Task<List<FleaItemResult>>> _inFlight = new Dictionary<string, Task<List<FleaItemResult>>>();
+        private static readonly Dictionary<string, Task<CatalogRefreshResult>> _inFlight = new Dictionary<string, Task<CatalogRefreshResult>>();
         private static readonly object _lock = new object();
 
         // All 9 Tarkov traders + fallback map
@@ -72,58 +81,83 @@ namespace TarkovOverlay
             return 185.0;
         }
 
-        public static bool IsCatalogLoaded(string gameMode)
+        public static async Task<List<FleaItemResult>> EnsureCatalogLoadedAsync(string gameMode, bool forceRefresh)
+        {
+            CatalogRefreshResult res = await RefreshIfChangedAsync(gameMode, forceRefresh, 0.0);
+            return res.Items;
+        }
+
+        // Fast conditional refresh using HTTP ETag (If-None-Match):
+        // - Returns 304 Not Modified (0 bytes, ~80ms) if json.tarkov.dev has no newer scan yet
+        // - Downloads & parses ONLY when json.tarkov.dev publishes newer Flea/Trader prices (reusing cached items_en)
+        public static Task<CatalogRefreshResult> RefreshIfChangedAsync(string gameMode, bool forceDownload, double minCheckCooldownSeconds)
         {
             string mode = NormalizeMode(gameMode);
+
             lock (_lock)
             {
                 CatalogCache cached;
-                if (_catalogs.TryGetValue(mode, out cached))
-                {
-                    return (DateTime.UtcNow - cached.LoadedUtc).TotalMinutes < 5.0;
-                }
-            }
-            return false;
-        }
+                bool hasCache = _catalogs.TryGetValue(mode, out cached) && cached.Items != null && cached.Items.Count > 0;
 
-        public static Task<List<FleaItemResult>> EnsureCatalogLoadedAsync(string gameMode, bool forceRefresh)
-        {
-            string mode = NormalizeMode(gameMode);
-
-            lock (_lock)
-            {
-                if (!forceRefresh)
+                if (hasCache && !forceDownload && minCheckCooldownSeconds > 0.0)
                 {
-                    CatalogCache cached;
-                    if (_catalogs.TryGetValue(mode, out cached) && (DateTime.UtcNow - cached.LoadedUtc).TotalMinutes < 5.0)
+                    if ((DateTime.UtcNow - cached.LastCheckUtc).TotalSeconds < minCheckCooldownSeconds)
                     {
-                        return Task.FromResult(cached.Items);
+                        return Task.FromResult(new CatalogRefreshResult { Changed = false, Items = cached.Items });
                     }
                 }
 
-                Task<List<FleaItemResult>> existingTask;
+                Task<CatalogRefreshResult> existingTask;
                 if (_inFlight.TryGetValue(mode, out existingTask))
                 {
                     return existingTask;
                 }
 
-                Task<List<FleaItemResult>> fetchTask = Task.Run(delegate
+                string existingEtag = (hasCache && !forceDownload) ? cached.ItemsETag : null;
+                Dictionary<string, string> existingTranslations = hasCache ? cached.Translations : null;
+                List<FleaItemResult> existingItems = hasCache ? cached.Items : null;
+
+                Task<CatalogRefreshResult> fetchTask = Task.Run(delegate
                 {
                     try
                     {
+                        string newEtag;
                         double usdRate;
                         double eurRate;
-                        List<FleaItemResult> loaded = FetchCatalog(mode, out usdRate, out eurRate);
+                        Dictionary<string, string> translations;
+                        List<FleaItemResult> loaded = FetchCatalogIfModified(
+                            mode,
+                            existingEtag,
+                            existingTranslations,
+                            out newEtag,
+                            out usdRate,
+                            out eurRate,
+                            out translations);
+
                         lock (_lock)
                         {
-                            CatalogCache entry = new CatalogCache();
+                            CatalogCache entry;
+                            if (!_catalogs.TryGetValue(mode, out entry))
+                            {
+                                entry = new CatalogCache();
+                                _catalogs[mode] = entry;
+                            }
+                            entry.LastCheckUtc = DateTime.UtcNow;
+
+                            if (loaded == null)
+                            {
+                                // 304 Not Modified — keep existing catalog intact
+                                return new CatalogRefreshResult { Changed = false, Items = existingItems };
+                            }
+
                             entry.LoadedUtc = DateTime.UtcNow;
+                            entry.ItemsETag = newEtag;
+                            entry.Translations = translations;
                             entry.Items = loaded;
                             entry.UsdToRub = usdRate;
                             entry.EurToRub = eurRate;
-                            _catalogs[mode] = entry;
+                            return new CatalogRefreshResult { Changed = true, Items = loaded };
                         }
-                        return loaded;
                     }
                     finally
                     {
@@ -139,38 +173,72 @@ namespace TarkovOverlay
             }
         }
 
-        private static List<FleaItemResult> FetchCatalog(string mode, out double usdToRub, out double eurToRub)
+        private static List<FleaItemResult> FetchCatalogIfModified(
+            string mode,
+            string ifNoneMatchEtag,
+            Dictionary<string, string> cachedTranslations,
+            out string responseEtag,
+            out double usdToRub,
+            out double eurToRub,
+            out Dictionary<string, string> translations)
         {
+            responseEtag = ifNoneMatchEtag;
             usdToRub = 168.0;
             eurToRub = 185.0;
+            translations = cachedTranslations;
+
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
             string itemsUrl = BaseUrl + "/" + mode + "/items";
             string enUrl = BaseUrl + "/" + mode + "/items_en";
 
-            Task<string> itemsTask = Task.Run(delegate { return DownloadText(itemsUrl); });
-            Task<string> enTask = Task.Run(delegate { return DownloadText(enUrl); });
-            Task.WaitAll(itemsTask, enTask);
+            Task<string> enTask = null;
+            if (translations == null || translations.Count == 0)
+            {
+                enTask = Task.Run(delegate
+                {
+                    string ignoredEtag;
+                    bool ignoredNotMod;
+                    return DownloadTextConditional(enUrl, null, out ignoredEtag, out ignoredNotMod);
+                });
+            }
+
+            string newEtag;
+            bool notModified;
+            string itemsJson = DownloadTextConditional(itemsUrl, ifNoneMatchEtag, out newEtag, out notModified);
+            if (notModified)
+            {
+                return null;
+            }
+            if (!string.IsNullOrEmpty(newEtag))
+            {
+                responseEtag = newEtag;
+            }
 
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             serializer.MaxJsonLength = int.MaxValue;
 
-            Dictionary<string, string> translations = new Dictionary<string, string>(StringComparer.Ordinal);
-            Dictionary<string, object> enRoot = serializer.Deserialize<Dictionary<string, object>>(enTask.Result);
-            if (enRoot != null && enRoot.ContainsKey("data") && enRoot["data"] is Dictionary<string, object>)
+            if (enTask != null)
             {
-                Dictionary<string, object> enData = (Dictionary<string, object>)enRoot["data"];
-                foreach (KeyValuePair<string, object> kv in enData)
+                string enJson = enTask.GetAwaiter().GetResult();
+                translations = new Dictionary<string, string>(StringComparer.Ordinal);
+                Dictionary<string, object> enRoot = serializer.Deserialize<Dictionary<string, object>>(enJson);
+                if (enRoot != null && enRoot.ContainsKey("data") && enRoot["data"] is Dictionary<string, object>)
                 {
-                    if (kv.Value != null)
+                    Dictionary<string, object> enData = (Dictionary<string, object>)enRoot["data"];
+                    foreach (KeyValuePair<string, object> kv in enData)
                     {
-                        translations[kv.Key] = kv.Value.ToString();
+                        if (kv.Value != null)
+                        {
+                            translations[kv.Key] = kv.Value.ToString();
+                        }
                     }
                 }
             }
+            if (translations == null) translations = new Dictionary<string, string>(StringComparer.Ordinal);
 
             List<FleaItemResult> results = new List<FleaItemResult>(5000);
-            Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(itemsTask.Result);
+            Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(itemsJson);
             if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>))
             {
                 return results;
@@ -189,7 +257,6 @@ namespace TarkovOverlay
             double parsedEur = ExtractCurrencyBuyRate(itemsMap, EurItemId);
             if (parsedEur > 10.0) eurToRub = parsedEur;
 
-            // Pass 1: parse every item & build id -> FleaItemResult lookup so we can sum gun containsItems for Mechanic
             Dictionary<string, FleaItemResult> byId = new Dictionary<string, FleaItemResult>(StringComparer.OrdinalIgnoreCase);
 
             foreach (KeyValuePair<string, object> kv in itemsMap)
@@ -284,8 +351,7 @@ namespace TarkovOverlay
                 results.Add(r);
             }
 
-            // Pass 2: sum default gun build Mechanic price ONLY for base guns (!IsPreset).
-            // Presets already include all containsItems inside their sellToTrader price — summing again would double-count!
+            // Sum default gun build Mechanic price ONLY for base guns (!IsPreset)
             foreach (KeyValuePair<string, object> kv in itemsMap)
             {
                 Dictionary<string, object> item = kv.Value as Dictionary<string, object>;
@@ -330,6 +396,48 @@ namespace TarkovOverlay
             return results;
         }
 
+        private static string DownloadTextConditional(string url, string ifNoneMatchEtag, out string responseEtag, out bool notModified)
+        {
+            responseEtag = ifNoneMatchEtag;
+            notModified = false;
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.UserAgent = "TarkovFleaOverlay/1.6";
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 20000;
+
+            if (!string.IsNullOrEmpty(ifNoneMatchEtag))
+            {
+                req.Headers.Add("If-None-Match", ifNoneMatchEtag);
+            }
+
+            try
+            {
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    string etag = resp.Headers["ETag"];
+                    if (!string.IsNullOrEmpty(etag)) responseEtag = etag;
+                    using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        return reader.ReadToEnd();
+                    }
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                if (errResp != null && errResp.StatusCode == HttpStatusCode.NotModified)
+                {
+                    notModified = true;
+                    errResp.Close();
+                    return null;
+                }
+                throw;
+            }
+        }
+
         private static double ExtractCurrencyBuyRate(Dictionary<string, object> itemsMap, string itemId)
         {
             if (itemsMap == null || !itemsMap.ContainsKey(itemId)) return 0;
@@ -351,22 +459,6 @@ namespace TarkovOverlay
 
             int baseP = GetInt(item, "basePrice");
             return baseP > 10 ? baseP : 0;
-        }
-
-        private static string DownloadText(string url)
-        {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/1.5";
-            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.Timeout = 20000;
-            req.ReadWriteTimeout = 20000;
-
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-            {
-                return reader.ReadToEnd();
-            }
         }
 
         private static DateTime? ParseUtcDate(string iso)

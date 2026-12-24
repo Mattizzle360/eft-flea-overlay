@@ -637,6 +637,53 @@ namespace TarkovOverlay
 
         // ==================== CURSOR TRACKING & HOVER OCR LOOP ====================
 
+        private FleaItemResult FindItemById(List<FleaItemResult> items, string id)
+        {
+            if (items == null || string.IsNullOrEmpty(id)) return null;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (string.Equals(items[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return items[i];
+                }
+            }
+            return null;
+        }
+
+        private void TriggerLiveHoverRefresh(string hoveredItemId, int cursorX, int cursorY)
+        {
+            string mode = _state.GameMode;
+            Task.Run(async delegate
+            {
+                try
+                {
+                    // Lightweight HTTP ETag check (304 Not Modified = 0 bytes / ~80ms when unchanged;
+                    // downloads fresh prices immediately whenever json.tarkov.dev publishes a newer scan)
+                    CatalogRefreshResult refresh = await TarkovApiService.RefreshIfChangedAsync(mode, false, 3.0);
+                    if (!refresh.Changed || refresh.Items == null || _state.GameMode != mode) return;
+
+                    ItemMatcher updatedMatcher = new ItemMatcher(refresh.Items);
+                    _matcher = updatedMatcher;
+
+                    FleaItemResult updatedItem = FindItemById(refresh.Items, hoveredItemId);
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        string label = mode == "pve" ? "PvE" : "PvP";
+                        UpdateTrayTooltip(string.Format("EFT Flea Overlay ({0}) - {1} items (live hover sync)", label, updatedMatcher.SellableItemCount));
+                        if (updatedItem != null && !_isPaused && !_isPreviewActive && _currentItem != null &&
+                            string.Equals(_currentItem.Id, updatedItem.Id, StringComparison.OrdinalIgnoreCase))
+                        {
+                            DisplayItemTooltip(updatedItem, cursorX, cursorY);
+                        }
+                    }));
+                }
+                catch
+                {
+                    // Keep showing cached prices silently if a background refresh hiccups
+                }
+            });
+        }
+
         private void InitTimers()
         {
             _cursorFollowTimer = new DispatcherTimer();
@@ -683,10 +730,10 @@ namespace TarkovOverlay
             };
             _cursorFollowTimer.Start();
 
-            // Auto-refresh live Flea & trader prices every 5 minutes so prices stay fresh
+            // Passive background fallback ETag check every 60s (primary refresh triggers instantly on every item hover)
             _autoRefreshTimer = new DispatcherTimer();
-            _autoRefreshTimer.Interval = TimeSpan.FromMinutes(5);
-            _autoRefreshTimer.Tick += delegate { LoadCatalogAsync(true); };
+            _autoRefreshTimer.Interval = TimeSpan.FromMinutes(1);
+            _autoRefreshTimer.Tick += delegate { TriggerLiveHoverRefresh(_currentItem != null ? _currentItem.Id : null, _matchedCursorX, _matchedCursorY); };
             _autoRefreshTimer.Start();
         }
 
@@ -781,6 +828,7 @@ namespace TarkovOverlay
 
                         if (matched != null && matched.IsSellableAnywhere)
                         {
+                            bool isNewHover = !lastScanMatched || _currentItem == null || !string.Equals(_currentItem.Id, matched.Id, StringComparison.OrdinalIgnoreCase);
                             lastScanMatched = true;
                             consecutiveMisses = 0;
                             FleaItemResult capturedItem = matched;
@@ -793,6 +841,13 @@ namespace TarkovOverlay
                                     DisplayItemTooltip(capturedItem, cx, cy);
                                 }
                             }));
+
+                            // Every time you hover/re-hover an item, check json.tarkov.dev via ETag immediately
+                            // and live-update the tooltip in place if newer prices are available!
+                            if (isNewHover)
+                            {
+                                TriggerLiveHoverRefresh(capturedItem.Id, cx, cy);
+                            }
                         }
                         else
                         {
@@ -840,14 +895,14 @@ namespace TarkovOverlay
                 ItemMatcher matcher = new ItemMatcher(catalog);
                 _matcher = matcher;
 
-                string readyText = string.Format("EFT Flea Overlay ({0}) - {1} items (5m sync)", label, matcher.SellableItemCount);
+                string readyText = string.Format("EFT Flea Overlay ({0}) - {1} items (live hover sync)", label, matcher.SellableItemCount);
                 UpdateTrayTooltip(readyText);
 
                 if (!forceRefresh)
                 {
                     ShowTrayBalloon(
                         "EFT Flea & Trader Overlay Ready (" + label + ")",
-                        string.Format("Loaded {0:N0} Flea & Trader items across all 9 traders. Auto-syncs every 5 min. Hover any sellable item.", matcher.SellableItemCount));
+                        string.Format("Loaded {0:N0} items. Live ETag sync runs on every hover so prices stay up to date instantly.", matcher.SellableItemCount));
                 }
             }
             catch (Exception ex)
