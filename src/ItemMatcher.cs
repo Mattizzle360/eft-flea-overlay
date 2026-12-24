@@ -16,14 +16,22 @@ namespace TarkovOverlay
 
         private static readonly Regex TrailingStatRegex = new Regex(@"\s*(\(\d+/\d+\)|\d+/\d+|x\d+)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        // Guard against common Tarkov UI words accidentally matching short item names via substring
+        private static readonly HashSet<string> UiStopWords = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "stash", "gear", "health", "skills", "tasks", "search", "sort", "back", "next", "menu",
+            "trade", "flea", "market", "trader", "traders", "character", "hideout", "handbook",
+            "services", "presets", "messages", "settings", "filter", "receive", "sell", "buy"
+        };
+
         private readonly Dictionary<string, FleaItemResult> _exactByName = new Dictionary<string, FleaItemResult>(StringComparer.Ordinal);
         private readonly Dictionary<string, FleaItemResult> _exactByConfusable = new Dictionary<string, FleaItemResult>(StringComparer.Ordinal);
-        private readonly List<IndexedItem> _fleaItems = new List<IndexedItem>();
+        private readonly List<IndexedItem> _sellableItems = new List<IndexedItem>();
         private readonly Dictionary<int, List<IndexedItem>> _byLength = new Dictionary<int, List<IndexedItem>>();
 
-        public int FleaItemCount
+        public int SellableItemCount
         {
-            get { return _fleaItems.Count; }
+            get { return _sellableItems.Count; }
         }
 
         public ItemMatcher(List<FleaItemResult> catalog)
@@ -32,11 +40,11 @@ namespace TarkovOverlay
 
             foreach (FleaItemResult item in catalog)
             {
-                // Strictly ONLY items that can be sold on the Flea Market
-                if (item == null || !item.HasFleaPrice) continue;
+                // Include EVERY item that can be sold on the Flea Market OR to any Trader
+                if (item == null || !item.IsSellableAnywhere) continue;
 
                 string norm = Normalize(item.Name);
-                if (norm.Length < 3) continue;
+                if (norm.Length < 3 || UiStopWords.Contains(norm)) continue;
 
                 string conf = ToConfusableKey(norm);
 
@@ -50,7 +58,7 @@ namespace TarkovOverlay
                 }
 
                 IndexedItem idx = new IndexedItem { NormName = norm, ConfusableKey = conf, Item = item };
-                _fleaItems.Add(idx);
+                _sellableItems.Add(idx);
 
                 List<IndexedItem> bucket;
                 if (!_byLength.TryGetValue(conf.Length, out bucket))
@@ -61,38 +69,33 @@ namespace TarkovOverlay
                 bucket.Add(idx);
             }
 
-            _fleaItems.Sort(delegate(IndexedItem a, IndexedItem b)
+            _sellableItems.Sort(delegate(IndexedItem a, IndexedItem b)
             {
                 return b.NormName.Length.CompareTo(a.NormName.Length);
             });
         }
 
-        public FleaItemResult MatchFromOcrLines(List<string> ocrLines)
+        // Segments are already sorted closest-to-cursor first!
+        public FleaItemResult MatchFromSegments(List<OcrTextSegment> segments)
         {
-            if (ocrLines == null || ocrLines.Count == 0 || _fleaItems.Count == 0)
+            if (segments == null || segments.Count == 0 || _sellableItems.Count == 0)
             {
                 return null;
             }
 
-            List<string> candidates = BuildCandidates(ocrLines);
+            List<string> candidates = BuildCandidatesFromSegments(segments);
             if (candidates.Count == 0) return null;
 
-            // Tier 1: Exact normalized full name match (prefer longest)
-            FleaItemResult bestExact = null;
-            int bestExactLen = 0;
+            // Tier 1: Exact normalized full item name match (closest-to-cursor candidate wins!)
             foreach (string cand in candidates)
             {
+                if (UiStopWords.Contains(cand)) continue;
                 FleaItemResult hit;
                 if (_exactByName.TryGetValue(cand, out hit))
                 {
-                    if (cand.Length > bestExactLen)
-                    {
-                        bestExact = hit;
-                        bestExactLen = cand.Length;
-                    }
+                    return hit;
                 }
             }
-            if (bestExact != null) return bestExact;
 
             // Tier 1b: Exact match under Tarkov Bender-font lookalike folding (0/o, 1/l/i, 5/s)
             foreach (string cand in candidates)
@@ -102,29 +105,37 @@ namespace TarkovOverlay
                 FleaItemResult hit;
                 if (_exactByConfusable.TryGetValue(conf, out hit))
                 {
-                    if (conf.Length > bestExactLen)
-                    {
-                        bestExact = hit;
-                        bestExactLen = conf.Length;
-                    }
+                    return hit;
                 }
             }
-            if (bestExact != null) return bestExact;
 
-            // Tier 2: Whole-word substring match (handles inventory numbers/icons merged onto same OCR line)
+            // Tier 2: Whole-word substring match (handles adjacent stash items or stack numbers merged onto one line,
+            // including 5-letter items like Bolts, Sugar, Wires, Relay!)
             foreach (string cand in candidates)
             {
-                if (cand.Length < 6) continue;
-                string paddedCand = " " + ToConfusableKey(cand) + " ";
+                if (cand.Length < 4) continue;
+                string paddedExact = " " + cand + " ";
+                string paddedConf = " " + ToConfusableKey(cand) + " ";
 
-                foreach (IndexedItem idx in _fleaItems)
+                foreach (IndexedItem idx in _sellableItems)
                 {
-                    if (idx.ConfusableKey.Length < 6) break;
-                    if (idx.ConfusableKey.Length > cand.Length) continue;
+                    if (idx.NormName.Length < 4) break;
+                    if (idx.NormName.Length > cand.Length) continue;
 
-                    if (paddedCand.IndexOf(" " + idx.ConfusableKey + " ", StringComparison.Ordinal) >= 0)
+                    if (idx.NormName.Length >= 6)
                     {
-                        return idx.Item;
+                        if (paddedConf.IndexOf(" " + idx.ConfusableKey + " ", StringComparison.Ordinal) >= 0)
+                        {
+                            return idx.Item;
+                        }
+                    }
+                    else
+                    {
+                        // For 4-5 char names (e.g. "bolts", "sugar", "wires"), require exact un-folded whole word
+                        if (paddedExact.IndexOf(" " + idx.NormName + " ", StringComparison.Ordinal) >= 0)
+                        {
+                            return idx.Item;
+                        }
                     }
                 }
             }
@@ -138,7 +149,6 @@ namespace TarkovOverlay
                 string conf = ToConfusableKey(cand);
                 if (conf.Length < 6) continue;
 
-                // Require higher precision for shorter names (6-9 chars) to prevent false positives
                 double requiredScore = conf.Length >= 10 ? 0.80 : 0.86;
                 double threshold = Math.Max(bestScore, requiredScore);
 
@@ -170,21 +180,21 @@ namespace TarkovOverlay
             return bestFuzzy;
         }
 
-        private static List<string> BuildCandidates(List<string> rawLines)
+        private static List<string> BuildCandidatesFromSegments(List<OcrTextSegment> segments)
         {
             List<string> list = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+            List<string> cleaned = new List<string>();
 
-            List<string> cleanedLines = new List<string>();
-            for (int i = 0; i < rawLines.Count; i++)
+            for (int i = 0; i < segments.Count; i++)
             {
-                string raw = rawLines[i];
+                string raw = segments[i] != null ? segments[i].Text : null;
                 if (string.IsNullOrWhiteSpace(raw)) continue;
 
                 string n1 = Normalize(raw);
                 if (n1.Length >= 3)
                 {
-                    cleanedLines.Add(n1);
+                    cleaned.Add(n1);
                     if (seen.Add(n1)) list.Add(n1);
                 }
 
@@ -196,9 +206,10 @@ namespace TarkovOverlay
                 }
             }
 
-            for (int i = 0; i < cleanedLines.Count - 1; i++)
+            // Combine adjacent segments (e.g. wrapped 2-line Tarkov weapon/key names)
+            for (int i = 0; i < cleaned.Count - 1; i++)
             {
-                string combined = cleanedLines[i] + " " + cleanedLines[i + 1];
+                string combined = cleaned[i] + " " + cleaned[i + 1];
                 if (combined.Length <= 90 && seen.Add(combined))
                 {
                     list.Add(combined);
@@ -244,7 +255,6 @@ namespace TarkovOverlay
             return sb.ToString().Trim();
         }
 
-        // Fold common Tarkov Bender-font OCR confusions (0/o, 1/l/i, 5/s)
         private static string ToConfusableKey(string normalized)
         {
             if (string.IsNullOrEmpty(normalized)) return "";

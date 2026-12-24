@@ -30,6 +30,7 @@ namespace TarkovOverlay
         private static readonly SolidColorBrush AccentGoldBrush = BrushFromHex("#FFD4B06A");
         private static readonly SolidColorBrush AccentGreenBrush = BrushFromHex("#FF4ADE80");
         private static readonly SolidColorBrush AccentAmberBrush = BrushFromHex("#FFF59E0B");
+        private static readonly SolidColorBrush AccentRedBrush = BrushFromHex("#FFEF4444");
         private static readonly SolidColorBrush AccentCyanBrush = BrushFromHex("#FF38BDF8");
         private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFF1F5F9");
         private static readonly SolidColorBrush TextSecondaryBrush = BrushFromHex("#FF94A3B8");
@@ -349,7 +350,7 @@ namespace TarkovOverlay
 
         public void DisplayItemTooltip(FleaItemResult item, int cursorX, int cursorY)
         {
-            if (item == null || !item.HasFleaPrice)
+            if (item == null || !item.IsSellableAnywhere)
             {
                 HideTooltip();
                 return;
@@ -367,45 +368,60 @@ namespace TarkovOverlay
             _itemNameText.Text = item.Name;
 
             bool traderWins = item.TraderBeatsFlea;
-            bool fleaWins = !traderWins;
+            bool fleaWins = item.HasFleaPrice && !traderWins;
 
-            // 1. Flea Market row (most recent lowest offer + live $ / € conversions)
-            string fleaTag = item.IsLiveFleaOffer ? "FLEA LOWEST" : "FLEA 24H LOW";
-            _fleaPriceText.Text = FormatRub(item.FleaSellPrice);
-
-            double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
-            double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
-            _fleaAltCurrencyText.Text = string.Format(
-                "~${0}  ·  ~€{1}",
-                FormatConvertedCurrency(item.FleaSellPrice / usdRate),
-                FormatConvertedCurrency(item.FleaSellPrice / eurRate));
-            _fleaAltCurrencyText.Visibility = Visibility.Visible;
-
-            if (fleaWins)
+            // 1. Flea Market row (most recent lowest offer + live $ / € conversions, or NOT ON FLEA)
+            if (item.HasFleaPrice)
             {
-                bool highTier = item.BestPricePerSlot >= 50000;
-                SolidColorBrush winBrush = highTier ? AccentGoldBrush : AccentGreenBrush;
-                _fleaRowBorder.Background = highTier ? BgWinGoldBrush : BgWinRowBrush;
-                _fleaLabelText.Text = "★ " + fleaTag;
-                _fleaLabelText.Foreground = winBrush;
-                _fleaPriceText.Foreground = winBrush;
-                _fleaPriceText.FontSize = 14;
-                _fleaPriceText.FontWeight = FontWeights.Bold;
-                _cardBorder.BorderBrush = highTier ? BorderGoldBrush : BorderGreenBrush;
+                string fleaTag = item.IsLiveFleaOffer ? "FLEA LOWEST" : "FLEA 24H LOW";
+                _fleaPriceText.Text = FormatRub(item.FleaSellPrice);
+
+                double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
+                double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
+                _fleaAltCurrencyText.Text = string.Format(
+                    "~${0}  ·  ~€{1}",
+                    FormatConvertedCurrency(item.FleaSellPrice / usdRate),
+                    FormatConvertedCurrency(item.FleaSellPrice / eurRate));
+                _fleaAltCurrencyText.Visibility = Visibility.Visible;
+
+                if (fleaWins)
+                {
+                    bool highTier = item.BestPricePerSlot >= 50000;
+                    SolidColorBrush winBrush = highTier ? AccentGoldBrush : AccentGreenBrush;
+                    _fleaRowBorder.Background = highTier ? BgWinGoldBrush : BgWinRowBrush;
+                    _fleaLabelText.Text = "★ " + fleaTag;
+                    _fleaLabelText.Foreground = winBrush;
+                    _fleaPriceText.Foreground = winBrush;
+                    _fleaPriceText.FontSize = 14;
+                    _fleaPriceText.FontWeight = FontWeights.Bold;
+                    _cardBorder.BorderBrush = highTier ? BorderGoldBrush : BorderGreenBrush;
+                }
+                else
+                {
+                    _fleaRowBorder.Background = BgLoseRowBrush;
+                    _fleaLabelText.Text = "  " + fleaTag;
+                    _fleaLabelText.Foreground = TextSecondaryBrush;
+                    _fleaPriceText.Foreground = TextSecondaryBrush;
+                    _fleaPriceText.FontSize = 12.5;
+                    _fleaPriceText.FontWeight = FontWeights.SemiBold;
+                    _cardBorder.BorderBrush = BorderAmberBrush;
+                }
             }
             else
             {
                 _fleaRowBorder.Background = BgLoseRowBrush;
-                _fleaLabelText.Text = "  " + fleaTag;
-                _fleaLabelText.Foreground = TextSecondaryBrush;
-                _fleaPriceText.Foreground = TextSecondaryBrush;
-                _fleaPriceText.FontSize = 12.5;
-                _fleaPriceText.FontWeight = FontWeights.SemiBold;
-                _cardBorder.BorderBrush = BorderAmberBrush;
+                _fleaLabelText.Text = "  FLEA MARKET";
+                _fleaLabelText.Foreground = TextMutedBrush;
+                _fleaPriceText.Text = item.IsFleaBanned ? "NOT ON FLEA" : "NO OFFERS";
+                _fleaPriceText.Foreground = item.IsFleaBanned ? AccentRedBrush : TextMutedBrush;
+                _fleaPriceText.FontSize = 11;
+                _fleaPriceText.FontWeight = FontWeights.Bold;
+                _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
+                _cardBorder.BorderBrush = BorderGreenBrush;
             }
 
             // 2. Highest Trader row (best offer across all 9 traders)
-            if (item.BestTraderPriceRub > 0 && !string.IsNullOrEmpty(item.BestTraderName))
+            if (item.HasTraderPrice)
             {
                 _traderRowBorder.Visibility = Visibility.Visible;
                 string traderUpper = item.BestTraderName.ToUpperInvariant();
@@ -423,13 +439,16 @@ namespace TarkovOverlay
 
                 if (traderWins)
                 {
-                    _traderRowBorder.Background = BgWinRowBrush;
+                    bool highTier = item.BestPricePerSlot >= 50000;
+                    SolidColorBrush winBrush = highTier ? AccentGoldBrush : AccentGreenBrush;
+                    _traderRowBorder.Background = highTier ? BgWinGoldBrush : BgWinRowBrush;
                     _traderLabelText.Text = "★ " + traderUpper;
-                    _traderLabelText.Foreground = AccentGreenBrush;
+                    _traderLabelText.Foreground = winBrush;
                     _traderLabelText.FontWeight = FontWeights.Bold;
-                    _traderPriceText.Foreground = AccentGreenBrush;
+                    _traderPriceText.Foreground = winBrush;
                     _traderPriceText.FontSize = 14;
                     _traderPriceText.FontWeight = FontWeights.Bold;
+                    _cardBorder.BorderBrush = highTier ? BorderGoldBrush : BorderGreenBrush;
                 }
                 else
                 {
@@ -454,13 +473,15 @@ namespace TarkovOverlay
 
             // 3. Bottom telemetry
             string ageStr = FormatScanAge(item.LastScanUtc);
-            string offersStr = item.LastOfferCount > 0 ? string.Format("{0} offers", item.LastOfferCount) : "recent";
+            string offersPart = item.HasFleaPrice
+                ? (item.LastOfferCount > 0 ? string.Format("{0} offers", item.LastOfferCount) : "flea")
+                : "trader only";
             _metaText.Text = string.Format(
                 "{0}x{1} · {2}/slot · {3}{4}",
                 item.Width,
                 item.Height,
                 FormatCompactRub(item.BestPricePerSlot),
-                offersStr,
+                offersPart,
                 string.IsNullOrEmpty(ageStr) ? "" : (" · " + ageStr));
 
             Opacity = _state.Opacity;
@@ -593,6 +614,7 @@ namespace TarkovOverlay
                 int lastScanY = -9999;
                 DateTime lastMoveUtc = DateTime.UtcNow;
                 bool scannedSinceMove = false;
+                bool lastScanMatched = false;
                 int consecutiveMisses = 0;
 
                 while (!ct.IsCancellationRequested)
@@ -612,6 +634,7 @@ namespace TarkovOverlay
                                 Dispatcher.BeginInvoke(new Action(HideTooltip));
                             }
                             scannedSinceMove = false;
+                            lastScanMatched = false;
                             Thread.Sleep(120);
                             continue;
                         }
@@ -630,20 +653,22 @@ namespace TarkovOverlay
                             lastScanY = pt.Y;
                             lastMoveUtc = DateTime.UtcNow;
                             scannedSinceMove = false;
-                            Thread.Sleep(55);
+                            lastScanMatched = false;
+                            Thread.Sleep(45);
                             continue;
                         }
 
                         double msStill = (DateTime.UtcNow - lastMoveUtc).TotalMilliseconds;
-                        if (!scannedSinceMove && msStill < 75)
+                        if (!scannedSinceMove && msStill < 70)
                         {
-                            Thread.Sleep(35);
+                            Thread.Sleep(30);
                             continue;
                         }
 
                         if (scannedSinceMove)
                         {
-                            Thread.Sleep(280);
+                            // Retry quickly (110ms) if first scan missed (Tarkov tooltip fade-in), slower (260ms) once matched
+                            Thread.Sleep(lastScanMatched ? 260 : 110);
                             if (ct.IsCancellationRequested || _isPaused || _isPreviewActive || !IsCursorVisible()) continue;
 
                             NativeMethods.POINT ptCheck;
@@ -660,15 +685,16 @@ namespace TarkovOverlay
                         if (matcher == null) continue;
 
                         ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, null);
-                        FleaItemResult matched = matcher.MatchFromOcrLines(scan.RawPassLines);
+                        FleaItemResult matched = matcher.MatchFromSegments(scan.RawPassSegments);
                         if (matched == null)
                         {
-                            matched = matcher.MatchFromOcrLines(scan.ContrastPassLines);
+                            matched = matcher.MatchFromSegments(scan.ContrastPassSegments);
                         }
                         scannedSinceMove = true;
 
-                        if (matched != null && matched.HasFleaPrice)
+                        if (matched != null && matched.IsSellableAnywhere)
                         {
+                            lastScanMatched = true;
                             consecutiveMisses = 0;
                             FleaItemResult capturedItem = matched;
                             int cx = pt.X;
@@ -683,6 +709,7 @@ namespace TarkovOverlay
                         }
                         else
                         {
+                            lastScanMatched = false;
                             consecutiveMisses++;
                             if (consecutiveMisses >= 1 && _currentItem != null)
                             {
@@ -726,14 +753,14 @@ namespace TarkovOverlay
                 ItemMatcher matcher = new ItemMatcher(catalog);
                 _matcher = matcher;
 
-                string readyText = string.Format("EFT Flea Overlay ({0}) - {1} items (5m sync)", label, matcher.FleaItemCount);
+                string readyText = string.Format("EFT Flea Overlay ({0}) - {1} items (5m sync)", label, matcher.SellableItemCount);
                 UpdateTrayTooltip(readyText);
 
                 if (!forceRefresh)
                 {
                     ShowTrayBalloon(
                         "EFT Flea & Trader Overlay Ready (" + label + ")",
-                        string.Format("Loaded {0:N0} Flea items + all 9 traders. Auto-syncs every 5 min. Hover any Flea item in-game.", matcher.FleaItemCount));
+                        string.Format("Loaded {0:N0} Flea & Trader items across all 9 traders. Auto-syncs every 5 min. Hover any sellable item.", matcher.SellableItemCount));
                 }
             }
             catch (Exception ex)
@@ -870,19 +897,19 @@ namespace TarkovOverlay
 
                     ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, pngPath);
                     ItemMatcher m = _matcher;
-                    FleaItemResult hitRaw = m != null ? m.MatchFromOcrLines(scan.RawPassLines) : null;
-                    FleaItemResult hitContrast = (hitRaw == null && m != null) ? m.MatchFromOcrLines(scan.ContrastPassLines) : null;
+                    FleaItemResult hitRaw = m != null ? m.MatchFromSegments(scan.RawPassSegments) : null;
+                    FleaItemResult hitContrast = (hitRaw == null && m != null) ? m.MatchFromSegments(scan.ContrastPassSegments) : null;
                     FleaItemResult hit = hitRaw ?? hitContrast;
 
                     string report = string.Format(
-                        "[{0}] Cursor=({1},{2}) Visible={3} CaptureRect={4} CatalogFleaItems={5}\r\n" +
+                        "[{0}] Cursor=({1},{2}) Visible={3} CaptureRect={4} SellableItems={5}\r\n" +
                         "  Pass1(Raw):      {6}\r\n" +
                         "  Pass2(Contrast): {7}\r\n" +
                         "  Match:           {8}\r\n",
                         DateTime.Now.ToString("HH:mm:ss"),
                         pt.X, pt.Y, cursorVis,
                         scan.CaptureRect.ToString(),
-                        m != null ? m.FleaItemCount : -1,
+                        m != null ? m.SellableItemCount : -1,
                         string.Join(" | ", scan.RawPassLines.ToArray()),
                         string.Join(" | ", scan.ContrastPassLines.ToArray()),
                         hit != null ? (hit.Name + " | Flea=" + FormatRub(hit.FleaSellPrice) + " | " + hit.BestTraderName + "=" + FormatRub(hit.BestTraderPriceRub)) : "NONE");
@@ -903,8 +930,8 @@ namespace TarkovOverlay
                                 ? string.Join(" | ", scan.RawPassLines.ToArray())
                                 : (scan.ContrastPassLines.Count > 0 ? string.Join(" | ", scan.ContrastPassLines.ToArray()) : "(no text detected)");
                             _cardBorder.BorderBrush = BorderAmberBrush;
-                            _itemNameText.Text = "DEBUG [F9] — No Flea Match";
-                            _modePillText.Text = m != null ? (m.FleaItemCount + " ITEMS") : "LOADING";
+                            _itemNameText.Text = "DEBUG [F9] — No Item Match";
+                            _modePillText.Text = m != null ? (m.SellableItemCount + " ITEMS") : "LOADING";
                             _modePillText.Foreground = AccentCyanBrush;
                             _modePillBorder.BorderBrush = AccentCyanBrush;
                             _fleaRowBorder.Background = BgLoseRowBrush;

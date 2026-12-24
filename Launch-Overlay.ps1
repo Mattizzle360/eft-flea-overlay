@@ -22,6 +22,7 @@ $refs = @(
     (Join-Path $refDir 'System.dll'),
     (Join-Path $refDir 'System.Core.dll'),
     (Join-Path $refDir 'System.Runtime.dll'),
+    (Join-Path $refDir 'System.Runtime.WindowsRuntime.dll'),
     (Join-Path $wpfDir 'PresentationFramework.dll'),
     (Join-Path $wpfDir 'PresentationCore.dll'),
     (Join-Path $wpfDir 'WindowsBase.dll'),

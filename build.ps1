@@ -28,6 +28,7 @@ $argsList = @(
     '/optimize+',
     "/out:$outExe",
     "/r:$(Join-Path $refDir 'System.Runtime.dll')",
+    "/r:$(Join-Path $refDir 'System.Runtime.WindowsRuntime.dll')",
     "/r:$(Join-Path $wpfDir 'PresentationFramework.dll')",
     "/r:$(Join-Path $wpfDir 'PresentationCore.dll')",
     "/r:$(Join-Path $wpfDir 'WindowsBase.dll')",

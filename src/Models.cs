@@ -53,6 +53,16 @@ namespace TarkovOverlay
             get { return !IsFleaBanned && FleaSellPrice > 0; }
         }
 
+        public bool HasTraderPrice
+        {
+            get { return BestTraderPriceRub > 0 && !string.IsNullOrEmpty(BestTraderName); }
+        }
+
+        public bool IsSellableAnywhere
+        {
+            get { return HasFleaPrice || HasTraderPrice; }
+        }
+
         public int HighestSellPrice
         {
             get { return Math.Max(FleaSellPrice, BestTraderPriceRub); }
@@ -63,12 +73,12 @@ namespace TarkovOverlay
             get { return HighestSellPrice / Slots; }
         }
 
-        // True when the best trader pays more than or equal to the lowest current Flea offer
+        // True when the best trader pays more than or equal to the lowest current Flea offer (or item cannot be sold on Flea)
         public bool TraderBeatsFlea
         {
             get
             {
-                if (BestTraderPriceRub <= 0) return false;
+                if (!HasTraderPrice) return false;
                 if (!HasFleaPrice) return true;
                 return BestTraderPriceRub >= FleaSellPrice;
             }
