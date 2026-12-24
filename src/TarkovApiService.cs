@@ -15,6 +15,7 @@ namespace TarkovOverlay
         private const string BaseUrl = "https://json.tarkov.dev";
         private const string UsdItemId = "5696686a4bdc2da3298b456a";
         private const string EurItemId = "569668774bdc2da3298b4568";
+        private const string MechanicTraderId = "5a7c2eca46aef81a7ca2145d";
 
         private class CatalogCache
         {
@@ -27,6 +28,21 @@ namespace TarkovOverlay
         private static readonly Dictionary<string, CatalogCache> _catalogs = new Dictionary<string, CatalogCache>();
         private static readonly Dictionary<string, Task<List<FleaItemResult>>> _inFlight = new Dictionary<string, Task<List<FleaItemResult>>>();
         private static readonly object _lock = new object();
+
+        // All 9 Tarkov traders + fallback map
+        private static readonly Dictionary<string, string> TraderNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "54cb50c76803fa8b248b4571", "Prapor" },
+            { "54cb57776803fa99248b456e", "Therapist" },
+            { "579dc571d53a0658a154fbec", "Fence" },
+            { "58330581ace78e27b8b10cee", "Skier" },
+            { "5935c25fb3acc3127c3d8cd9", "Peacekeeper" },
+            { "5a7c2eca46aef81a7ca2145d", "Mechanic" },
+            { "5ac3b934156ae10c4430e83c", "Ragman" },
+            { "5c0647fdd443bc2504c2d371", "Jaeger" },
+            { "6617beeaa9cfa777ca915b7c", "Ref" },
+            { "638f541a29ffd1183d187f57", "Lightkeeper" }
+        };
 
         public static double GetUsdToRubRate(string gameMode)
         {
@@ -56,21 +72,6 @@ namespace TarkovOverlay
             return 185.0;
         }
 
-        // All 9 Tarkov traders (Prapor, Therapist, Fence, Skier, Peacekeeper, Mechanic, Ragman, Jaeger, Ref) + fallback map
-        private static readonly Dictionary<string, string> TraderNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            { "54cb50c76803fa8b248b4571", "Prapor" },
-            { "54cb57776803fa99248b456e", "Therapist" },
-            { "579dc571d53a0658a154fbec", "Fence" },
-            { "58330581ace78e27b8b10cee", "Skier" },
-            { "5935c25fb3acc3127c3d8cd9", "Peacekeeper" },
-            { "5a7c2eca46aef81a7ca2145d", "Mechanic" },
-            { "5ac3b934156ae10c4430e83c", "Ragman" },
-            { "5c0647fdd443bc2504c2d371", "Jaeger" },
-            { "6617beeaa9cfa777ca915b7c", "Ref" },
-            { "638f541a29ffd1183d187f57", "Lightkeeper" }
-        };
-
         public static bool IsCatalogLoaded(string gameMode)
         {
             string mode = NormalizeMode(gameMode);
@@ -83,20 +84,6 @@ namespace TarkovOverlay
                 }
             }
             return false;
-        }
-
-        public static DateTime? GetLastUpdatedLocal(string gameMode)
-        {
-            string mode = NormalizeMode(gameMode);
-            lock (_lock)
-            {
-                CatalogCache cached;
-                if (_catalogs.TryGetValue(mode, out cached))
-                {
-                    return cached.LoadedUtc.ToLocalTime();
-                }
-            }
-            return null;
         }
 
         public static Task<List<FleaItemResult>> EnsureCatalogLoadedAsync(string gameMode, bool forceRefresh)
@@ -182,7 +169,7 @@ namespace TarkovOverlay
                 }
             }
 
-            List<FleaItemResult> results = new List<FleaItemResult>(4500);
+            List<FleaItemResult> results = new List<FleaItemResult>(5000);
             Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(itemsTask.Result);
             if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>))
             {
@@ -197,16 +184,21 @@ namespace TarkovOverlay
 
             Dictionary<string, object> itemsMap = (Dictionary<string, object>)data["items"];
 
-            // Extract live Peacekeeper USD and Skier EUR exchange rates directly from currency items
             double parsedUsd = ExtractCurrencyBuyRate(itemsMap, UsdItemId);
             if (parsedUsd > 10.0) usdToRub = parsedUsd;
             double parsedEur = ExtractCurrencyBuyRate(itemsMap, EurItemId);
             if (parsedEur > 10.0) eurToRub = parsedEur;
 
+            // Pass 1: parse every item & build id -> FleaItemResult lookup so we can sum gun containsItems for Mechanic
+            Dictionary<string, FleaItemResult> byId = new Dictionary<string, FleaItemResult>(StringComparer.OrdinalIgnoreCase);
+
             foreach (KeyValuePair<string, object> kv in itemsMap)
             {
                 Dictionary<string, object> item = kv.Value as Dictionary<string, object>;
                 if (item == null) continue;
+
+                string itemId = GetString(item, "id");
+                if (string.IsNullOrEmpty(itemId)) itemId = kv.Key;
 
                 string nameKey = GetString(item, "name");
                 string shortKey = GetString(item, "shortName");
@@ -215,6 +207,7 @@ namespace TarkovOverlay
                 if (string.IsNullOrEmpty(resolvedName)) continue;
 
                 FleaItemResult r = new FleaItemResult();
+                r.Id = itemId;
                 r.Name = resolvedName;
                 r.ShortName = resolvedShort;
                 r.LastLowPrice = GetInt(item, "lastLowPrice");
@@ -231,19 +224,19 @@ namespace TarkovOverlay
                     ArrayList types = (ArrayList)item["types"];
                     foreach (object t in types)
                     {
-                        if (t != null && string.Equals(t.ToString(), "noFlea", StringComparison.OrdinalIgnoreCase))
-                        {
-                            r.IsFleaBanned = true;
-                            break;
-                        }
+                        if (t == null) continue;
+                        string ts = t.ToString();
+                        if (string.Equals(ts, "noFlea", StringComparison.OrdinalIgnoreCase)) r.IsFleaBanned = true;
+                        else if (string.Equals(ts, "gun", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "preset", StringComparison.OrdinalIgnoreCase)) r.IsGun = true;
+                        else if (string.Equals(ts, "mods", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "pistolGrip", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "suppressor", StringComparison.OrdinalIgnoreCase)) r.IsWeaponMod = true;
                     }
                 }
 
-                // Check all traders in sellToTrader and pick strictly the highest RUB offer
                 int bestTraderRub = 0;
                 int bestTraderNative = 0;
                 string bestTraderCurrency = "RUB";
                 string bestTraderName = "";
+                int mechanicRub = 0;
 
                 if (item.ContainsKey("sellToTrader") && item["sellToTrader"] is ArrayList)
                 {
@@ -257,6 +250,12 @@ namespace TarkovOverlay
                         int nativePrice = GetInt(offer, "price");
                         if (priceRub <= 0) priceRub = nativePrice;
 
+                        string traderId = GetString(offer, "trader");
+                        if (string.Equals(traderId, MechanicTraderId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (priceRub > mechanicRub) mechanicRub = priceRub;
+                        }
+
                         if (priceRub > bestTraderRub)
                         {
                             bestTraderRub = priceRub;
@@ -264,7 +263,6 @@ namespace TarkovOverlay
                             string cur = GetString(offer, "currency");
                             bestTraderCurrency = string.IsNullOrEmpty(cur) ? "RUB" : cur.ToUpperInvariant();
 
-                            string traderId = GetString(offer, "trader");
                             string tName;
                             if (!TraderNames.TryGetValue(traderId, out tName))
                             {
@@ -279,7 +277,52 @@ namespace TarkovOverlay
                 r.BestTraderNativePrice = bestTraderNative;
                 r.BestTraderCurrency = bestTraderCurrency;
                 r.BestTraderName = bestTraderName;
+                r.MechanicPriceRub = mechanicRub;
+
+                byId[itemId] = r;
                 results.Add(r);
+            }
+
+            // Pass 2: sum default gun build Mechanic price (receiver + all containsItems parts)
+            foreach (KeyValuePair<string, object> kv in itemsMap)
+            {
+                Dictionary<string, object> item = kv.Value as Dictionary<string, object>;
+                if (item == null) continue;
+
+                string itemId = GetString(item, "id");
+                if (string.IsNullOrEmpty(itemId)) itemId = kv.Key;
+
+                FleaItemResult r;
+                if (!byId.TryGetValue(itemId, out r) || !r.IsGun) continue;
+
+                int totalMech = r.MechanicPriceRub;
+                int modCount = 0;
+
+                if (item.ContainsKey("containsItems") && item["containsItems"] is ArrayList)
+                {
+                    ArrayList parts = (ArrayList)item["containsItems"];
+                    foreach (object pObj in parts)
+                    {
+                        Dictionary<string, object> partRef = pObj as Dictionary<string, object>;
+                        if (partRef == null) continue;
+
+                        string partId = GetString(partRef, "item");
+                        int count = Math.Max(1, GetInt(partRef, "count"));
+                        FleaItemResult partItem;
+                        if (!string.IsNullOrEmpty(partId) && byId.TryGetValue(partId, out partItem))
+                        {
+                            int partMech = partItem.MechanicPriceRub > 0 ? partItem.MechanicPriceRub : partItem.BestTraderPriceRub;
+                            totalMech += partMech * count;
+                            modCount += count;
+                        }
+                    }
+                }
+
+                if (totalMech > 0)
+                {
+                    r.MechanicDefaultBuildPriceRub = totalMech;
+                    r.DefaultModCount = modCount;
+                }
             }
 
             return results;
@@ -312,7 +355,7 @@ namespace TarkovOverlay
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/1.3";
+            req.UserAgent = "TarkovFleaOverlay/1.5";
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             req.Timeout = 20000;
             req.ReadWriteTimeout = 20000;

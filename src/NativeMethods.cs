@@ -15,6 +15,7 @@ namespace TarkovOverlay
         public const uint MOD_NOREPEAT = 0x4000;
         public const uint VK_F8 = 0x77;
         public const uint VK_F9 = 0x78;
+        public const uint VK_F10 = 0x79;
 
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
         public const int CURSOR_SHOWING = 0x00000001;

@@ -60,17 +60,12 @@ namespace TarkovOverlay
             get { return _engine != null; }
         }
 
-        public Bitmap CaptureRegionNearCursor(int cursorX, int cursorY, out Rectangle captureRect)
+        public Bitmap CaptureRegionAroundPoint(int centerX, int centerY, int capW, int capH, out Rectangle captureRect)
         {
-            Rectangle screenBounds = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cursorX, cursorY)).Bounds;
+            Rectangle screenBounds = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(centerX, centerY)).Bounds;
 
-            // Symmetric 860x220 capture centered on cursor so Tarkov tooltips are captured completely
-            // whether Tarkov renders them right, left, above, or below the cursor (including far-right stash columns!)
-            int capW = 860;
-            int capH = 220;
-
-            int x = cursorX - (capW / 2);
-            int y = cursorY - (capH / 2);
+            int x = centerX - (capW / 2);
+            int y = centerY - (capH / 2);
 
             if (x < screenBounds.Left) x = screenBounds.Left;
             if (y < screenBounds.Top) y = screenBounds.Top;
@@ -94,7 +89,7 @@ namespace TarkovOverlay
             if (_engine == null) return res;
 
             Rectangle rect;
-            using (Bitmap raw = CaptureRegionNearCursor(cursorX, cursorY, out rect))
+            using (Bitmap raw = CaptureRegionAroundPoint(cursorX, cursorY, 860, 220, out rect))
             {
                 res.CaptureRect = rect;
                 if (!string.IsNullOrEmpty(saveDebugPngPath))
@@ -105,19 +100,61 @@ namespace TarkovOverlay
                 double relCursorX = cursorX - rect.Left;
                 double relCursorY = cursorY - rect.Top;
 
-                res.RawPassSegments = RecognizeSegmentsFromBitmap(raw, false, relCursorX, relCursorY);
-                res.ContrastPassSegments = RecognizeSegmentsFromBitmap(raw, true, relCursorX, relCursorY);
+                // Pass 1: 2x upscaled raw RGB (fast, great for standard tooltips)
+                res.RawPassSegments = RecognizeSegmentsFromBitmap(raw, false, 2, relCursorX, relCursorY);
+
+                // Pass 2: 3x upscaled Tarkov contrast boost on a tighter 620x170 crop around cursor
+                // (makes tiny 9-12px condensed Tarkov Bender fonts and dim tooltips much sharper!)
+                int cropW = Math.Min(620, raw.Width);
+                int cropH = Math.Min(170, raw.Height);
+                int cropX = Math.Max(0, Math.Min(raw.Width - cropW, (int)Math.Round(relCursorX) - cropW / 2));
+                int cropY = Math.Max(0, Math.Min(raw.Height - cropH, (int)Math.Round(relCursorY) - cropH / 2));
+
+                using (Bitmap focused = raw.Clone(new Rectangle(cropX, cropY, cropW, cropH), PixelFormat.Format32bppArgb))
+                {
+                    res.ContrastPassSegments = RecognizeSegmentsFromBitmap(focused, true, 3, relCursorX - cropX, relCursorY - cropY);
+                }
             }
             return res;
         }
 
-        public List<OcrTextSegment> RecognizeSegmentsFromBitmap(Bitmap raw, bool applyContrastInvert, double relCursorX, double relCursorY)
+        // Captures a wide region around the cursor (covering Tarkov's open Weapon Inspect window + mod grid)
+        // for F10 custom modded gun Mechanic price totaling.
+        public ScanCaptureResult CaptureAndReadInspectWindow(int cursorX, int cursorY, string saveDebugPngPath)
+        {
+            ScanCaptureResult res = new ScanCaptureResult();
+            if (_engine == null) return res;
+
+            Rectangle screenBounds = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cursorX, cursorY)).Bounds;
+            int capW = Math.Min(1400, screenBounds.Width);
+            int capH = Math.Min(920, screenBounds.Height);
+
+            Rectangle rect;
+            using (Bitmap raw = CaptureRegionAroundPoint(cursorX, cursorY, capW, capH, out rect))
+            {
+                res.CaptureRect = rect;
+                if (!string.IsNullOrEmpty(saveDebugPngPath))
+                {
+                    try { raw.Save(saveDebugPngPath, ImageFormat.Png); } catch { }
+                }
+
+                double relCursorX = cursorX - rect.Left;
+                double relCursorY = cursorY - rect.Top;
+
+                res.RawPassSegments = RecognizeSegmentsFromBitmap(raw, false, 2, relCursorX, relCursorY);
+                res.ContrastPassSegments = RecognizeSegmentsFromBitmap(raw, true, 2, relCursorX, relCursorY);
+            }
+            return res;
+        }
+
+        public List<OcrTextSegment> RecognizeSegmentsFromBitmap(Bitmap raw, bool applyContrastInvert, int scaleFactor, double relCursorX, double relCursorY)
         {
             List<OcrTextSegment> segments = new List<OcrTextSegment>();
             if (_engine == null || raw == null) return segments;
 
-            int sw = raw.Width * 2;
-            int sh = raw.Height * 2;
+            int sf = Math.Max(1, Math.Min(3, scaleFactor));
+            int sw = raw.Width * sf;
+            int sh = raw.Height * sf;
 
             using (Bitmap scaled = new Bitmap(sw, sh, PixelFormat.Format32bppArgb))
             {
@@ -140,13 +177,12 @@ namespace TarkovOverlay
                         foreach (OcrLine line in result.Lines)
                         {
                             if (line == null || string.IsNullOrWhiteSpace(line.Text)) continue;
-                            ExtractSpatialClusters(line, relCursorX * 2.0, relCursorY * 2.0, segments);
+                            ExtractSpatialClusters(line, sf, relCursorX * sf, relCursorY * sf, segments);
                         }
                     }
                 }
             }
 
-            // Sort segments closest to the cursor first so Tarkov's active hover tooltip always wins over neighboring tiles!
             segments.Sort(delegate(OcrTextSegment a, OcrTextSegment b)
             {
                 return a.DistanceToCursor.CompareTo(b.DistanceToCursor);
@@ -155,9 +191,7 @@ namespace TarkovOverlay
             return segments;
         }
 
-        // Split an OCR line into separate horizontal clusters whenever there is a large gap between words
-        // (e.g. multiple side-by-side stash items on the same row: "Bolts       Bolts       Wires").
-        private static void ExtractSpatialClusters(OcrLine line, double cursorScaledX, double cursorScaledY, List<OcrTextSegment> output)
+        private static void ExtractSpatialClusters(OcrLine line, int scaleFactor, double cursorScaledX, double cursorScaledY, List<OcrTextSegment> output)
         {
             if (line.Words == null || line.Words.Count == 0)
             {
@@ -184,10 +218,9 @@ namespace TarkovOverlay
                 else
                 {
                     double gap = r.X - prevRight;
-                    // Normal space between words is ~0.3-1.2x height; separate stash items have a wider gap (>2.0x height)
                     if (gap > avgHeight * 2.0)
                     {
-                        AddClusterSegment(currentCluster, cursorScaledX, cursorScaledY, output);
+                        AddClusterSegment(currentCluster, scaleFactor, cursorScaledX, cursorScaledY, output);
                         currentCluster.Clear();
                     }
                     currentCluster.Add(w);
@@ -198,10 +231,9 @@ namespace TarkovOverlay
 
             if (currentCluster.Count > 0)
             {
-                AddClusterSegment(currentCluster, cursorScaledX, cursorScaledY, output);
+                AddClusterSegment(currentCluster, scaleFactor, cursorScaledX, cursorScaledY, output);
             }
 
-            // Also add full raw line if it had multiple clusters, with slight distance penalty, in case a single item name had wide spacing
             if (line.Words.Count > 1)
             {
                 double lineDist = DistanceToRect(
@@ -211,11 +243,11 @@ namespace TarkovOverlay
                     line.Words[0].BoundingRect.Y + line.Words[0].BoundingRect.Height,
                     cursorScaledX,
                     cursorScaledY);
-                output.Add(new OcrTextSegment { Text = line.Text.Trim(), DistanceToCursor = (lineDist * 0.5) + 4.0 });
+                output.Add(new OcrTextSegment { Text = line.Text.Trim(), DistanceToCursor = (lineDist / scaleFactor) + 4.0 });
             }
         }
 
-        private static void AddClusterSegment(List<OcrWord> cluster, double cursorScaledX, double cursorScaledY, List<OcrTextSegment> output)
+        private static void AddClusterSegment(List<OcrWord> cluster, int scaleFactor, double cursorScaledX, double cursorScaledY, List<OcrTextSegment> output)
         {
             StringBuilder sb = new StringBuilder();
             double minX = double.MaxValue, minY = double.MaxValue;
@@ -236,7 +268,7 @@ namespace TarkovOverlay
             string text = sb.ToString().Trim();
             if (text.Length == 0) return;
 
-            double dist = DistanceToRect(minX, minY, maxX, maxY, cursorScaledX, cursorScaledY) * 0.5;
+            double dist = DistanceToRect(minX, minY, maxX, maxY, cursorScaledX, cursorScaledY) / scaleFactor;
             output.Add(new OcrTextSegment { Text = text, DistanceToCursor = dist });
         }
 
@@ -272,17 +304,17 @@ namespace TarkovOverlay
                     int lum = (r * 77 + g * 150 + b * 29) >> 8;
 
                     int outVal;
-                    if (lum <= 72)
+                    if (lum <= 68)
                     {
                         outVal = 255;
                     }
-                    else if (lum >= 145)
+                    else if (lum >= 140)
                     {
                         outVal = 0;
                     }
                     else
                     {
-                        outVal = 255 - ((lum - 72) * 255 / 73);
+                        outVal = 255 - ((lum - 68) * 255 / 72);
                     }
 
                     byte v = (byte)outVal;

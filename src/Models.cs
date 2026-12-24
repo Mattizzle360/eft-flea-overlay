@@ -5,6 +5,7 @@ namespace TarkovOverlay
 {
     public class FleaItemResult
     {
+        public string Id { get; set; }
         public string Name { get; set; }
         public string ShortName { get; set; }
         public int LastLowPrice { get; set; }
@@ -18,6 +19,13 @@ namespace TarkovOverlay
         public int BestTraderNativePrice { get; set; }
         public string BestTraderCurrency { get; set; }
         public string BestTraderName { get; set; }
+
+        // Gun & Weapon Mod / Mechanic trade properties
+        public bool IsGun { get; set; }
+        public bool IsWeaponMod { get; set; }
+        public int MechanicPriceRub { get; set; }
+        public int MechanicDefaultBuildPriceRub { get; set; }
+        public int DefaultModCount { get; set; }
 
         public int Width { get; set; }
         public int Height { get; set; }
@@ -53,9 +61,35 @@ namespace TarkovOverlay
             get { return !IsFleaBanned && FleaSellPrice > 0; }
         }
 
+        // For guns, use the default assembled build Mechanic price if higher than bare receiver
+        public int EffectiveBestTraderPriceRub
+        {
+            get
+            {
+                int best = BestTraderPriceRub;
+                if (IsGun && MechanicDefaultBuildPriceRub > best)
+                {
+                    return MechanicDefaultBuildPriceRub;
+                }
+                return best;
+            }
+        }
+
+        public string EffectiveBestTraderName
+        {
+            get
+            {
+                if (IsGun && MechanicDefaultBuildPriceRub > 0 && MechanicDefaultBuildPriceRub >= BestTraderPriceRub)
+                {
+                    return DefaultModCount > 0 ? string.Format("Mechanic (stock+{0})", DefaultModCount) : "Mechanic";
+                }
+                return BestTraderName;
+            }
+        }
+
         public bool HasTraderPrice
         {
-            get { return BestTraderPriceRub > 0 && !string.IsNullOrEmpty(BestTraderName); }
+            get { return EffectiveBestTraderPriceRub > 0 && !string.IsNullOrEmpty(EffectiveBestTraderName); }
         }
 
         public bool IsSellableAnywhere
@@ -65,7 +99,7 @@ namespace TarkovOverlay
 
         public int HighestSellPrice
         {
-            get { return Math.Max(FleaSellPrice, BestTraderPriceRub); }
+            get { return Math.Max(FleaSellPrice, EffectiveBestTraderPriceRub); }
         }
 
         public int BestPricePerSlot
@@ -73,15 +107,28 @@ namespace TarkovOverlay
             get { return HighestSellPrice / Slots; }
         }
 
-        // True when the best trader pays more than or equal to the lowest current Flea offer (or item cannot be sold on Flea)
         public bool TraderBeatsFlea
         {
             get
             {
                 if (!HasTraderPrice) return false;
                 if (!HasFleaPrice) return true;
-                return BestTraderPriceRub >= FleaSellPrice;
+                return EffectiveBestTraderPriceRub >= FleaSellPrice;
             }
+        }
+    }
+
+    public class ModdedGunMechanicResult
+    {
+        public FleaItemResult BaseGun { get; set; }
+        public List<FleaItemResult> DetectedMods { get; set; }
+        public int BaseGunMechanicRub { get; set; }
+        public int ModsMechanicRub { get; set; }
+        public int TotalMechanicRub { get { return BaseGunMechanicRub + ModsMechanicRub; } }
+
+        public ModdedGunMechanicResult()
+        {
+            DetectedMods = new List<FleaItemResult>();
         }
     }
 

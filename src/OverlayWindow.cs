@@ -17,6 +17,7 @@ namespace TarkovOverlay
     {
         private const int HOTKEY_TOGGLE_PAUSE = 9001;
         private const int HOTKEY_DEBUG_SNAPSHOT = 9002;
+        private const int HOTKEY_SCAN_MODDED_GUN = 9003;
 
         // Cohesive Tier Palette:
         //   >= 20,000 RUB/slot -> Vivid YELLOW highlight (PICK UP)
@@ -84,6 +85,7 @@ namespace TarkovOverlay
         private TextBlock _traderPriceText;
 
         private TextBlock _metaText;
+        private TextBlock _gunHintText;
 
         public OverlayWindow()
         {
@@ -152,6 +154,7 @@ namespace TarkovOverlay
 
             NativeMethods.RegisterHotKey(_hwnd, HOTKEY_TOGGLE_PAUSE, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F8);
             NativeMethods.RegisterHotKey(_hwnd, HOTKEY_DEBUG_SNAPSHOT, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F9);
+            NativeMethods.RegisterHotKey(_hwnd, HOTKEY_SCAN_MODDED_GUN, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F10);
         }
 
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -179,6 +182,11 @@ namespace TarkovOverlay
                     RunDebugSnapshot();
                     handled = true;
                 }
+                else if (id == HOTKEY_SCAN_MODDED_GUN)
+                {
+                    RunModdedGunInspectScan();
+                    handled = true;
+                }
             }
             return IntPtr.Zero;
         }
@@ -194,6 +202,7 @@ namespace TarkovOverlay
             {
                 NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_TOGGLE_PAUSE);
                 NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_DEBUG_SNAPSHOT);
+                NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_SCAN_MODDED_GUN);
             }
             if (_trayIcon != null)
             {
@@ -375,6 +384,19 @@ namespace TarkovOverlay
             };
             stack.Children.Add(_metaText);
 
+            // Optional gun inspect hint / detected mods breakdown line
+            _gunHintText = new TextBlock
+            {
+                Text = "",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 8.5,
+                Foreground = TextSecondaryBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            stack.Children.Add(_gunHintText);
+
             _cardBorder.Child = stack;
             Content = _cardBorder;
         }
@@ -472,19 +494,23 @@ namespace TarkovOverlay
                 _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
             }
 
-            // 2. Highest Trader row (best offer across all 9 traders)
+            // 2. Highest Trader row (best offer across all 9 traders; for guns includes default build Mechanic total)
             if (item.HasTraderPrice)
             {
                 _traderRowBorder.Visibility = Visibility.Visible;
-                string traderUpper = item.BestTraderName.ToUpperInvariant();
-                string priceStr = FormatRub(item.BestTraderPriceRub);
-                if (item.BestTraderCurrency == "USD" && item.BestTraderNativePrice > 0)
+                string traderUpper = item.EffectiveBestTraderName.ToUpperInvariant();
+                bool usingGunBuild = item.IsGun && item.MechanicDefaultBuildPriceRub > 0 && item.MechanicDefaultBuildPriceRub >= item.BestTraderPriceRub;
+                string priceStr = FormatRub(item.EffectiveBestTraderPriceRub);
+                if (!usingGunBuild)
                 {
-                    priceStr = string.Format("{0} (${1:N0})", priceStr, item.BestTraderNativePrice);
-                }
-                else if (item.BestTraderCurrency == "EUR" && item.BestTraderNativePrice > 0)
-                {
-                    priceStr = string.Format("{0} (€{1:N0})", priceStr, item.BestTraderNativePrice);
+                    if (item.BestTraderCurrency == "USD" && item.BestTraderNativePrice > 0)
+                    {
+                        priceStr = string.Format("{0} (${1:N0})", priceStr, item.BestTraderNativePrice);
+                    }
+                    else if (item.BestTraderCurrency == "EUR" && item.BestTraderNativePrice > 0)
+                    {
+                        priceStr = string.Format("{0} (€{1:N0})", priceStr, item.BestTraderNativePrice);
+                    }
                 }
 
                 _traderPriceText.Text = priceStr;
@@ -533,6 +559,17 @@ namespace TarkovOverlay
                 offersPart,
                 string.IsNullOrEmpty(ageStr) ? "" : (" · " + ageStr));
             _metaText.Foreground = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : TextMutedBrush);
+
+            if (item.IsGun)
+            {
+                _gunHintText.Text = "Custom mods? Inspect gun & press F10 for Mechanic total";
+                _gunHintText.Foreground = TextSecondaryBrush;
+                _gunHintText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _gunHintText.Visibility = Visibility.Collapsed;
+            }
 
             Opacity = _state.Opacity;
             Visibility = Visibility.Visible;
@@ -888,6 +925,7 @@ namespace TarkovOverlay
             }
             menu.Items.Add(opMenu);
 
+            menu.Items.Add("Scan Modded Gun Inspect Window (F10)", null, delegate { Dispatcher.Invoke(new Action(RunModdedGunInspectScan)); });
             menu.Items.Add("Preview Tooltip at Cursor (3s)", null, delegate { Dispatcher.Invoke(new Action(TriggerPreviewAtCursor)); });
             menu.Items.Add("Debug Snapshot at Cursor (F9)", null, delegate { Dispatcher.Invoke(new Action(RunDebugSnapshot)); });
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -947,6 +985,171 @@ namespace TarkovOverlay
             _isPreviewActive = true;
             _previewEndUtc = DateTime.UtcNow.AddSeconds(3);
             DisplayItemTooltip(demo, pt.X, pt.Y);
+        }
+
+        public void DisplayModdedGunMechanicCard(ModdedGunMechanicResult gunRes, int cursorX, int cursorY)
+        {
+            if (gunRes == null)
+            {
+                HideTooltip();
+                return;
+            }
+
+            int slots = gunRes.BaseGun != null ? Math.Max(4, gunRes.BaseGun.Slots) : Math.Max(1, gunRes.DetectedMods.Count);
+            int perSlot = gunRes.TotalMechanicRub / slots;
+            int threshold = _state.HighlightPerSlotThreshold > 0 ? _state.HighlightPerSlotThreshold : 20000;
+            bool isYellowLoot = perSlot >= threshold;
+            bool isMidLoot = !isYellowLoot && perSlot >= (threshold / 2);
+
+            SolidColorBrush tierAccent = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : AccentSlateBrush);
+            SolidColorBrush tierWinBg = isYellowLoot ? BgWinYellowBrush : (isMidLoot ? BgWinCyanBrush : BgWinMutedBrush);
+            SolidColorBrush tierBorder = isYellowLoot ? BorderYellowBrush : (isMidLoot ? BorderCyanBrush : BorderMutedBrush);
+
+            _cardBorder.Background = isYellowLoot ? BgTooltipYellowBrush : BgTooltipNormalBrush;
+            _cardBorder.BorderBrush = tierBorder;
+            _cardBorder.BorderThickness = isYellowLoot ? new Thickness(1.5) : new Thickness(1.0);
+
+            if (isYellowLoot)
+            {
+                _tierPillText.Text = string.Format("{0}K+/SLOT", threshold / 1000);
+                _tierPillBorder.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _tierPillBorder.Visibility = Visibility.Collapsed;
+            }
+
+            _modePillText.Text = "MOD SCAN";
+            _modePillText.Foreground = tierAccent;
+            _modePillBorder.BorderBrush = tierBorder;
+
+            _itemNameText.Text = gunRes.BaseGun != null ? gunRes.BaseGun.Name : "Modded Weapon (Inspect Scan)";
+            _itemNameText.Foreground = TextPrimaryBrush;
+
+            // Row 1: Total Mechanic Trade Price (Gun + All Detected Mods)
+            _fleaRowBorder.Background = tierWinBg;
+            _fleaLabelText.Text = "★ MECHANIC TOTAL";
+            _fleaLabelText.Foreground = tierAccent;
+            _fleaPriceText.Text = FormatRub(gunRes.TotalMechanicRub);
+            _fleaPriceText.Foreground = tierAccent;
+            _fleaPriceText.FontSize = 15;
+            _fleaPriceText.FontWeight = FontWeights.Bold;
+
+            double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
+            double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
+            _fleaAltCurrencyText.Text = string.Format(
+                "~${0}  ·  ~€{1}",
+                FormatConvertedCurrency(gunRes.TotalMechanicRub / usdRate),
+                FormatConvertedCurrency(gunRes.TotalMechanicRub / eurRate));
+            _fleaAltCurrencyText.Foreground = isYellowLoot ? BrushFromHex("#FFFEF08A") : TextSecondaryBrush;
+            _fleaAltCurrencyText.Visibility = Visibility.Visible;
+
+            // Row 2: Breakdown (Base Gun + Detected Mods)
+            _traderRowBorder.Visibility = Visibility.Visible;
+            _traderRowBorder.Background = BgLoseRowBrush;
+            _traderLabelText.Text = string.Format("  BASE + {0} MODS", gunRes.DetectedMods.Count);
+            _traderLabelText.Foreground = TextSecondaryBrush;
+            _traderLabelText.FontWeight = FontWeights.SemiBold;
+            _traderPriceText.Text = string.Format("{0} + {1}", FormatCompactRub(gunRes.BaseGunMechanicRub), FormatCompactRub(gunRes.ModsMechanicRub));
+            _traderPriceText.Foreground = TextPrimaryBrush;
+            _traderPriceText.FontSize = 11;
+            _traderPriceText.FontWeight = FontWeights.SemiBold;
+
+            _metaText.Text = string.Format("Est. {0}/slot ({1} slots) · Mechanic trade-in", FormatCompactRub(perSlot), slots);
+            _metaText.Foreground = tierAccent;
+
+            if (gunRes.DetectedMods.Count > 0)
+            {
+                List<string> topNames = new List<string>();
+                int limit = Math.Min(6, gunRes.DetectedMods.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    FleaItemResult mod = gunRes.DetectedMods[i];
+                    string label = !string.IsNullOrEmpty(mod.ShortName) ? mod.ShortName : mod.Name;
+                    topNames.Add(label);
+                }
+                string suffix = gunRes.DetectedMods.Count > limit ? string.Format(" +{0} more", gunRes.DetectedMods.Count - limit) : "";
+                _gunHintText.Text = "Mods: " + string.Join(", ", topNames.ToArray()) + suffix;
+                _gunHintText.Foreground = TextSecondaryBrush;
+                _gunHintText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _gunHintText.Text = "No extra mods detected — make sure Inspect window mod slots are visible";
+                _gunHintText.Foreground = TextMutedBrush;
+                _gunHintText.Visibility = Visibility.Visible;
+            }
+
+            Opacity = _state.Opacity;
+            Visibility = Visibility.Visible;
+            UpdateLayout();
+            PositionNearCursor(cursorX, cursorY);
+
+            if (_hwnd != IntPtr.Zero)
+            {
+                NativeMethods.SetWindowPos(
+                    _hwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
+        }
+
+        private void RunModdedGunInspectScan()
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    NativeMethods.POINT pt;
+                    NativeMethods.GetCursorPos(out pt);
+                    ItemMatcher m = _matcher;
+                    if (m == null) return;
+
+                    ScanCaptureResult scan = _scanner.CaptureAndReadInspectWindow(pt.X, pt.Y, null);
+                    ModdedGunMechanicResult gunRes = m.MatchModdedGunForMechanic(scan.RawPassSegments, scan.ContrastPassSegments);
+
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _isPreviewActive = true;
+                        _previewEndUtc = DateTime.UtcNow.AddSeconds(6.0);
+                        if (gunRes != null)
+                        {
+                            DisplayModdedGunMechanicCard(gunRes, pt.X, pt.Y);
+                        }
+                        else
+                        {
+                            _cardBorder.Background = BgTooltipNormalBrush;
+                            _cardBorder.BorderBrush = BorderDebugBrush;
+                            _cardBorder.BorderThickness = new Thickness(1);
+                            _tierPillBorder.Visibility = Visibility.Collapsed;
+                            _itemNameText.Text = "F10 Gun Scan — No Gun/Mods Seen";
+                            _modePillText.Text = "MOD SCAN";
+                            _modePillText.Foreground = AccentCyanBrush;
+                            _modePillBorder.BorderBrush = BorderCyanBrush;
+                            _fleaRowBorder.Background = BgLoseRowBrush;
+                            _fleaLabelText.Text = "TIP:";
+                            _fleaLabelText.Foreground = AccentCyanBrush;
+                            _fleaPriceText.Text = "Open Gun Inspect Window";
+                            _fleaPriceText.Foreground = TextPrimaryBrush;
+                            _fleaPriceText.FontSize = 10.5;
+                            _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
+                            _traderRowBorder.Visibility = Visibility.Collapsed;
+                            _metaText.Text = "Double-click gun so mod tiles show, then press F10";
+                            _metaText.Foreground = TextSecondaryBrush;
+                            _gunHintText.Visibility = Visibility.Collapsed;
+                            Opacity = _state.Opacity;
+                            Visibility = Visibility.Visible;
+                            UpdateLayout();
+                            PositionNearCursor(pt.X, pt.Y);
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    ShowTrayBalloon("Gun Mod Scan Error", ex.Message);
+                }
+            });
         }
 
         private void RunDebugSnapshot()
@@ -1020,6 +1223,7 @@ namespace TarkovOverlay
                             _traderRowBorder.Visibility = Visibility.Collapsed;
                             _metaText.Text = string.Format("Cursor ({0},{1}) · Saved last_capture.png", pt.X, pt.Y);
                             _metaText.Foreground = TextMutedBrush;
+                            _gunHintText.Visibility = Visibility.Collapsed;
                             Opacity = _state.Opacity;
                             Visibility = Visibility.Visible;
                             UpdateLayout();
