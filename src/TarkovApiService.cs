@@ -13,16 +13,48 @@ namespace TarkovOverlay
     public static class TarkovApiService
     {
         private const string BaseUrl = "https://json.tarkov.dev";
+        private const string UsdItemId = "5696686a4bdc2da3298b456a";
+        private const string EurItemId = "569668774bdc2da3298b4568";
 
         private class CatalogCache
         {
             public DateTime LoadedUtc;
             public List<FleaItemResult> Items;
+            public double UsdToRub = 168.0;
+            public double EurToRub = 185.0;
         }
 
         private static readonly Dictionary<string, CatalogCache> _catalogs = new Dictionary<string, CatalogCache>();
         private static readonly Dictionary<string, Task<List<FleaItemResult>>> _inFlight = new Dictionary<string, Task<List<FleaItemResult>>>();
         private static readonly object _lock = new object();
+
+        public static double GetUsdToRubRate(string gameMode)
+        {
+            string mode = NormalizeMode(gameMode);
+            lock (_lock)
+            {
+                CatalogCache cached;
+                if (_catalogs.TryGetValue(mode, out cached) && cached.UsdToRub > 10.0)
+                {
+                    return cached.UsdToRub;
+                }
+            }
+            return 168.0;
+        }
+
+        public static double GetEurToRubRate(string gameMode)
+        {
+            string mode = NormalizeMode(gameMode);
+            lock (_lock)
+            {
+                CatalogCache cached;
+                if (_catalogs.TryGetValue(mode, out cached) && cached.EurToRub > 10.0)
+                {
+                    return cached.EurToRub;
+                }
+            }
+            return 185.0;
+        }
 
         // All 9 Tarkov traders (Prapor, Therapist, Fence, Skier, Peacekeeper, Mechanic, Ragman, Jaeger, Ref) + fallback map
         private static readonly Dictionary<string, string> TraderNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -92,12 +124,16 @@ namespace TarkovOverlay
                 {
                     try
                     {
-                        List<FleaItemResult> loaded = FetchCatalog(mode);
+                        double usdRate;
+                        double eurRate;
+                        List<FleaItemResult> loaded = FetchCatalog(mode, out usdRate, out eurRate);
                         lock (_lock)
                         {
                             CatalogCache entry = new CatalogCache();
                             entry.LoadedUtc = DateTime.UtcNow;
                             entry.Items = loaded;
+                            entry.UsdToRub = usdRate;
+                            entry.EurToRub = eurRate;
                             _catalogs[mode] = entry;
                         }
                         return loaded;
@@ -116,8 +152,10 @@ namespace TarkovOverlay
             }
         }
 
-        private static List<FleaItemResult> FetchCatalog(string mode)
+        private static List<FleaItemResult> FetchCatalog(string mode, out double usdToRub, out double eurToRub)
         {
+            usdToRub = 168.0;
+            eurToRub = 185.0;
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
             string itemsUrl = BaseUrl + "/" + mode + "/items";
@@ -158,6 +196,13 @@ namespace TarkovOverlay
             }
 
             Dictionary<string, object> itemsMap = (Dictionary<string, object>)data["items"];
+
+            // Extract live Peacekeeper USD and Skier EUR exchange rates directly from currency items
+            double parsedUsd = ExtractCurrencyBuyRate(itemsMap, UsdItemId);
+            if (parsedUsd > 10.0) usdToRub = parsedUsd;
+            double parsedEur = ExtractCurrencyBuyRate(itemsMap, EurItemId);
+            if (parsedEur > 10.0) eurToRub = parsedEur;
+
             foreach (KeyValuePair<string, object> kv in itemsMap)
             {
                 Dictionary<string, object> item = kv.Value as Dictionary<string, object>;
@@ -238,6 +283,29 @@ namespace TarkovOverlay
             }
 
             return results;
+        }
+
+        private static double ExtractCurrencyBuyRate(Dictionary<string, object> itemsMap, string itemId)
+        {
+            if (itemsMap == null || !itemsMap.ContainsKey(itemId)) return 0;
+            Dictionary<string, object> item = itemsMap[itemId] as Dictionary<string, object>;
+            if (item == null) return 0;
+
+            if (item.ContainsKey("buyFromTrader") && item["buyFromTrader"] is ArrayList)
+            {
+                ArrayList buyList = (ArrayList)item["buyFromTrader"];
+                foreach (object bObj in buyList)
+                {
+                    Dictionary<string, object> offer = bObj as Dictionary<string, object>;
+                    if (offer == null) continue;
+                    int rub = GetInt(offer, "priceRUB");
+                    if (rub <= 0) rub = GetInt(offer, "price");
+                    if (rub > 10) return rub;
+                }
+            }
+
+            int baseP = GetInt(item, "basePrice");
+            return baseP > 10 ? baseP : 0;
         }
 
         private static string DownloadText(string url)

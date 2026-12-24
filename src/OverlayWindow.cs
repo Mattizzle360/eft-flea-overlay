@@ -67,6 +67,7 @@ namespace TarkovOverlay
         private Border _fleaRowBorder;
         private TextBlock _fleaLabelText;
         private TextBlock _fleaPriceText;
+        private TextBlock _fleaAltCurrencyText;
 
         private Border _traderRowBorder;
         private TextBlock _traderLabelText;
@@ -248,7 +249,7 @@ namespace TarkovOverlay
             headerRow.Children.Add(_itemNameText);
             stack.Children.Add(headerRow);
 
-            // Row 1: FLEA LOWEST CURRENT OFFER
+            // Row 1: FLEA LOWEST CURRENT OFFER (+ live $ / € conversions)
             _fleaRowBorder = new Border
             {
                 Background = BgWinGoldBrush,
@@ -256,6 +257,7 @@ namespace TarkovOverlay
                 Padding = new Thickness(7, 4, 7, 4),
                 Margin = new Thickness(0, 0, 0, 3)
             };
+            StackPanel fleaStack = new StackPanel();
             DockPanel fleaDock = new DockPanel();
             _fleaPriceText = new TextBlock
             {
@@ -280,7 +282,20 @@ namespace TarkovOverlay
                 VerticalAlignment = VerticalAlignment.Center
             };
             fleaDock.Children.Add(_fleaLabelText);
-            _fleaRowBorder.Child = fleaDock;
+            fleaStack.Children.Add(fleaDock);
+
+            _fleaAltCurrencyText = new TextBlock
+            {
+                Text = "~$2,976  ·  ~€2,703",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 9.5,
+                Foreground = TextSecondaryBrush,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 1, 0, 0)
+            };
+            fleaStack.Children.Add(_fleaAltCurrencyText);
+
+            _fleaRowBorder.Child = fleaStack;
             stack.Children.Add(_fleaRowBorder);
 
             // Row 2: HIGHEST OF ALL 9 TRADERS
@@ -354,9 +369,17 @@ namespace TarkovOverlay
             bool traderWins = item.TraderBeatsFlea;
             bool fleaWins = !traderWins;
 
-            // 1. Flea Market row (most recent lowest offer)
+            // 1. Flea Market row (most recent lowest offer + live $ / € conversions)
             string fleaTag = item.IsLiveFleaOffer ? "FLEA LOWEST" : "FLEA 24H LOW";
             _fleaPriceText.Text = FormatRub(item.FleaSellPrice);
+
+            double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
+            double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
+            _fleaAltCurrencyText.Text = string.Format(
+                "~${0}  ·  ~€{1}",
+                FormatConvertedCurrency(item.FleaSellPrice / usdRate),
+                FormatConvertedCurrency(item.FleaSellPrice / eurRate));
+            _fleaAltCurrencyText.Visibility = Visibility.Visible;
 
             if (fleaWins)
             {
@@ -890,6 +913,7 @@ namespace TarkovOverlay
                             _fleaPriceText.Text = seen.Length > 32 ? seen.Substring(0, 32) + "..." : seen;
                             _fleaPriceText.Foreground = TextPrimaryBrush;
                             _fleaPriceText.FontSize = 10.5;
+                            _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
                             _traderRowBorder.Visibility = Visibility.Collapsed;
                             _metaText.Text = string.Format("Cursor ({0},{1}) · Saved last_capture.png", pt.X, pt.Y);
                             Opacity = _state.Opacity;
@@ -946,6 +970,13 @@ namespace TarkovOverlay
         {
             if (value <= 0) return "0 ₽";
             return string.Format(CultureInfo.InvariantCulture, "{0:N0} ₽", value);
+        }
+
+        private static string FormatConvertedCurrency(double amount)
+        {
+            if (amount <= 0) return "0";
+            if (amount < 10.0) return string.Format(CultureInfo.InvariantCulture, "{0:0.0}", amount);
+            return string.Format(CultureInfo.InvariantCulture, "{0:N0}", Math.Round(amount));
         }
 
         private static string FormatCompactRub(int value)

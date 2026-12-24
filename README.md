@@ -1,7 +1,7 @@
 # EFT Flea & Best Trader Cursor Overlay
 
 A lightweight, **100% external** Windows overlay for **Escape from Tarkov** that pops up a compact price comparison card attached to your cursor whenever you hover over a Flea-sellable item — comparing:
-- **Most recent lowest Flea Market offer** (`lastLowPrice`)
+- **Most recent lowest Flea Market offer** (`lastLowPrice`) with live **`$` (USD)** and **`€` (EUR)** equivalents using Tarkov's live Peacekeeper/Skier exchange rates
 - **Highest buy offer across all 9 traders** (Prapor, Therapist, Fence, Skier, Peacekeeper, Mechanic, Ragman, Jaeger, Ref) + the winning trader's name
 
 Whichever pays more is highlighted with **`★`** so you know instantly whether to list it on the Flea Market or sell straight to a trader.
