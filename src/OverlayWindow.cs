@@ -1,0 +1,968 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Drawing = System.Drawing;
+using Forms = System.Windows.Forms;
+
+namespace TarkovOverlay
+{
+    public class OverlayWindow : Window
+    {
+        private const int HOTKEY_TOGGLE_PAUSE = 9001;
+        private const int HOTKEY_DEBUG_SNAPSHOT = 9002;
+
+        private static readonly SolidColorBrush BgTooltipBrush = BrushFromHex("#F00B0E13");
+        private static readonly SolidColorBrush BgWinRowBrush = BrushFromHex("#244ADE80");
+        private static readonly SolidColorBrush BgWinGoldBrush = BrushFromHex("#24D4B06A");
+        private static readonly SolidColorBrush BgLoseRowBrush = BrushFromHex("#FF131820");
+        private static readonly SolidColorBrush DividerBrush = BrushFromHex("#35475569");
+        private static readonly SolidColorBrush BorderGoldBrush = BrushFromHex("#B5D4B06A");
+        private static readonly SolidColorBrush BorderGreenBrush = BrushFromHex("#954ADE80");
+        private static readonly SolidColorBrush BorderAmberBrush = BrushFromHex("#B5F59E0B");
+        private static readonly SolidColorBrush BorderMutedBrush = BrushFromHex("#75475569");
+        private static readonly SolidColorBrush AccentGoldBrush = BrushFromHex("#FFD4B06A");
+        private static readonly SolidColorBrush AccentGreenBrush = BrushFromHex("#FF4ADE80");
+        private static readonly SolidColorBrush AccentAmberBrush = BrushFromHex("#FFF59E0B");
+        private static readonly SolidColorBrush AccentCyanBrush = BrushFromHex("#FF38BDF8");
+        private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFF1F5F9");
+        private static readonly SolidColorBrush TextSecondaryBrush = BrushFromHex("#FF94A3B8");
+        private static readonly SolidColorBrush TextMutedBrush = BrushFromHex("#FF64748B");
+
+        private readonly OverlayState _state;
+        private readonly HoverOcrScanner _scanner;
+
+        private HwndSource _hwndSource;
+        private IntPtr _hwnd;
+        private Forms.NotifyIcon _trayIcon;
+        private Forms.ToolStripMenuItem _pvpMenuItem;
+        private Forms.ToolStripMenuItem _pveMenuItem;
+        private Forms.ToolStripMenuItem _pauseMenuItem;
+
+        private DispatcherTimer _cursorFollowTimer;
+        private DispatcherTimer _autoRefreshTimer;
+        private CancellationTokenSource _scanCts;
+
+        private volatile ItemMatcher _matcher;
+        private volatile bool _isPaused;
+        private volatile bool _isPreviewActive;
+
+        private FleaItemResult _currentItem;
+        private int _matchedCursorX;
+        private int _matchedCursorY;
+        private DateTime _previewEndUtc = DateTime.MinValue;
+
+        // UI Elements
+        private Border _cardBorder;
+        private TextBlock _itemNameText;
+        private Border _modePillBorder;
+        private TextBlock _modePillText;
+
+        private Border _fleaRowBorder;
+        private TextBlock _fleaLabelText;
+        private TextBlock _fleaPriceText;
+
+        private Border _traderRowBorder;
+        private TextBlock _traderLabelText;
+        private TextBlock _traderPriceText;
+
+        private TextBlock _metaText;
+
+        public OverlayWindow()
+        {
+            _state = StateStore.Load();
+            _scanner = new HoverOcrScanner();
+
+            Title = "EFT Flea & Trader Cursor Overlay";
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            Topmost = true;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            ResizeMode = ResizeMode.NoResize;
+            SizeToContent = SizeToContent.WidthAndHeight;
+            IsHitTestVisible = false;
+            FontFamily = new FontFamily("Segoe UI");
+
+            Opacity = 0;
+            Left = -2000;
+            Top = -2000;
+
+            BuildTooltipUi();
+            InitTrayIcon();
+            InitTimers();
+
+            SourceInitialized += OnSourceInitialized;
+            Loaded += OnWindowLoaded;
+            Closing += OnWindowClosing;
+        }
+
+        private static SolidColorBrush BrushFromHex(string hex)
+        {
+            Color color = (Color)ColorConverter.ConvertFromString(hex);
+            SolidColorBrush brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
+
+        private void OnSourceInitialized(object sender, EventArgs e)
+        {
+            _hwnd = new WindowInteropHelper(this).Handle;
+            _hwndSource = HwndSource.FromHwnd(_hwnd);
+            if (_hwndSource != null)
+            {
+                _hwndSource.AddHook(WndProc);
+            }
+
+            // Always click-through, non-activating, hidden from Alt+Tab
+            int exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
+            int overlayStyle = exStyle
+                | NativeMethods.WS_EX_TRANSPARENT
+                | NativeMethods.WS_EX_NOACTIVATE
+                | NativeMethods.WS_EX_TOOLWINDOW
+                | NativeMethods.WS_EX_LAYERED;
+            NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, overlayStyle);
+
+            // Exclude our own overlay from Windows desktop capture so OCR never reads our own text
+            try
+            {
+                NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+            }
+            catch
+            {
+            }
+
+            NativeMethods.RegisterHotKey(_hwnd, HOTKEY_TOGGLE_PAUSE, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F8);
+            NativeMethods.RegisterHotKey(_hwnd, HOTKEY_DEBUG_SNAPSHOT, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F9);
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            if (_currentItem == null)
+            {
+                HideTooltip();
+            }
+            LoadCatalogAsync(false);
+            StartHoverScannerLoop();
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == NativeMethods.WM_HOTKEY)
+            {
+                int id = wParam.ToInt32();
+                if (id == HOTKEY_TOGGLE_PAUSE)
+                {
+                    TogglePause();
+                    handled = true;
+                }
+                else if (id == HOTKEY_DEBUG_SNAPSHOT)
+                {
+                    RunDebugSnapshot();
+                    handled = true;
+                }
+            }
+            return IntPtr.Zero;
+        }
+
+        private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (_scanCts != null) _scanCts.Cancel();
+            if (_cursorFollowTimer != null) _cursorFollowTimer.Stop();
+            if (_autoRefreshTimer != null) _autoRefreshTimer.Stop();
+            StateStore.Save(_state);
+
+            if (_hwnd != IntPtr.Zero)
+            {
+                NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_TOGGLE_PAUSE);
+                NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_DEBUG_SNAPSHOT);
+            }
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+            }
+            if (_scanner != null)
+            {
+                _scanner.Dispose();
+            }
+        }
+
+        // ==================== TOOLTIP UI ====================
+
+        private void BuildTooltipUi()
+        {
+            _cardBorder = new Border
+            {
+                Background = BgTooltipBrush,
+                BorderBrush = BorderGoldBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(9, 7, 9, 7),
+                MinWidth = 248,
+                MaxWidth = 330
+            };
+
+            StackPanel stack = new StackPanel();
+
+            // Header row: Item Name + Mode Pill (PVP / PVE)
+            DockPanel headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+
+            _modePillText = new TextBlock
+            {
+                Text = "PVP",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 8.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = AccentGoldBrush
+            };
+            _modePillBorder = new Border
+            {
+                BorderBrush = AccentGoldBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(4, 1, 4, 1),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = _modePillText
+            };
+            DockPanel.SetDock(_modePillBorder, Dock.Right);
+            headerRow.Children.Add(_modePillBorder);
+
+            _itemNameText = new TextBlock
+            {
+                Text = "LEDX Skin Transilluminator",
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimaryBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            headerRow.Children.Add(_itemNameText);
+            stack.Children.Add(headerRow);
+
+            // Row 1: FLEA LOWEST CURRENT OFFER
+            _fleaRowBorder = new Border
+            {
+                Background = BgWinGoldBrush,
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(7, 4, 7, 4),
+                Margin = new Thickness(0, 0, 0, 3)
+            };
+            DockPanel fleaDock = new DockPanel();
+            _fleaPriceText = new TextBlock
+            {
+                Text = "500,000 ₽",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 14,
+                FontWeight = FontWeights.Bold,
+                Foreground = AccentGoldBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0)
+            };
+            DockPanel.SetDock(_fleaPriceText, Dock.Right);
+            fleaDock.Children.Add(_fleaPriceText);
+
+            _fleaLabelText = new TextBlock
+            {
+                Text = "★ FLEA LOWEST",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 10,
+                FontWeight = FontWeights.Bold,
+                Foreground = AccentGoldBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            fleaDock.Children.Add(_fleaLabelText);
+            _fleaRowBorder.Child = fleaDock;
+            stack.Children.Add(_fleaRowBorder);
+
+            // Row 2: HIGHEST OF ALL 9 TRADERS
+            _traderRowBorder = new Border
+            {
+                Background = BgLoseRowBrush,
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(7, 4, 7, 4),
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            DockPanel traderDock = new DockPanel();
+            _traderPriceText = new TextBlock
+            {
+                Text = "494,700 ₽",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextSecondaryBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0)
+            };
+            DockPanel.SetDock(_traderPriceText, Dock.Right);
+            traderDock.Children.Add(_traderPriceText);
+
+            _traderLabelText = new TextBlock
+            {
+                Text = "  THERAPIST",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextSecondaryBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            traderDock.Children.Add(_traderLabelText);
+            _traderRowBorder.Child = traderDock;
+            stack.Children.Add(_traderRowBorder);
+
+            // Footer telemetry: per-slot, offer count, scan freshness
+            _metaText = new TextBlock
+            {
+                Text = "1x1 · 500k ₽/slot · 58 offers · 2m ago",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 9,
+                Foreground = TextMutedBrush
+            };
+            stack.Children.Add(_metaText);
+
+            _cardBorder.Child = stack;
+            Content = _cardBorder;
+        }
+
+        public void DisplayItemTooltip(FleaItemResult item, int cursorX, int cursorY)
+        {
+            if (item == null || !item.HasFleaPrice)
+            {
+                HideTooltip();
+                return;
+            }
+
+            _currentItem = item;
+            _matchedCursorX = cursorX;
+            _matchedCursorY = cursorY;
+
+            bool isPve = (_state.GameMode == "pve");
+            _modePillText.Text = isPve ? "PVE" : "PVP";
+            _modePillText.Foreground = isPve ? AccentCyanBrush : AccentGoldBrush;
+            _modePillBorder.BorderBrush = isPve ? AccentCyanBrush : AccentGoldBrush;
+
+            _itemNameText.Text = item.Name;
+
+            bool traderWins = item.TraderBeatsFlea;
+            bool fleaWins = !traderWins;
+
+            // 1. Flea Market row (most recent lowest offer)
+            string fleaTag = item.IsLiveFleaOffer ? "FLEA LOWEST" : "FLEA 24H LOW";
+            _fleaPriceText.Text = FormatRub(item.FleaSellPrice);
+
+            if (fleaWins)
+            {
+                bool highTier = item.BestPricePerSlot >= 50000;
+                SolidColorBrush winBrush = highTier ? AccentGoldBrush : AccentGreenBrush;
+                _fleaRowBorder.Background = highTier ? BgWinGoldBrush : BgWinRowBrush;
+                _fleaLabelText.Text = "★ " + fleaTag;
+                _fleaLabelText.Foreground = winBrush;
+                _fleaPriceText.Foreground = winBrush;
+                _fleaPriceText.FontSize = 14;
+                _fleaPriceText.FontWeight = FontWeights.Bold;
+                _cardBorder.BorderBrush = highTier ? BorderGoldBrush : BorderGreenBrush;
+            }
+            else
+            {
+                _fleaRowBorder.Background = BgLoseRowBrush;
+                _fleaLabelText.Text = "  " + fleaTag;
+                _fleaLabelText.Foreground = TextSecondaryBrush;
+                _fleaPriceText.Foreground = TextSecondaryBrush;
+                _fleaPriceText.FontSize = 12.5;
+                _fleaPriceText.FontWeight = FontWeights.SemiBold;
+                _cardBorder.BorderBrush = BorderAmberBrush;
+            }
+
+            // 2. Highest Trader row (best offer across all 9 traders)
+            if (item.BestTraderPriceRub > 0 && !string.IsNullOrEmpty(item.BestTraderName))
+            {
+                _traderRowBorder.Visibility = Visibility.Visible;
+                string traderUpper = item.BestTraderName.ToUpperInvariant();
+                string priceStr = FormatRub(item.BestTraderPriceRub);
+                if (item.BestTraderCurrency == "USD" && item.BestTraderNativePrice > 0)
+                {
+                    priceStr = string.Format("{0} (${1:N0})", priceStr, item.BestTraderNativePrice);
+                }
+                else if (item.BestTraderCurrency == "EUR" && item.BestTraderNativePrice > 0)
+                {
+                    priceStr = string.Format("{0} (€{1:N0})", priceStr, item.BestTraderNativePrice);
+                }
+
+                _traderPriceText.Text = priceStr;
+
+                if (traderWins)
+                {
+                    _traderRowBorder.Background = BgWinRowBrush;
+                    _traderLabelText.Text = "★ " + traderUpper;
+                    _traderLabelText.Foreground = AccentGreenBrush;
+                    _traderLabelText.FontWeight = FontWeights.Bold;
+                    _traderPriceText.Foreground = AccentGreenBrush;
+                    _traderPriceText.FontSize = 14;
+                    _traderPriceText.FontWeight = FontWeights.Bold;
+                }
+                else
+                {
+                    _traderRowBorder.Background = BgLoseRowBrush;
+                    _traderLabelText.Text = "  " + traderUpper;
+                    _traderLabelText.Foreground = TextSecondaryBrush;
+                    _traderLabelText.FontWeight = FontWeights.SemiBold;
+                    _traderPriceText.Foreground = TextSecondaryBrush;
+                    _traderPriceText.FontSize = 12.5;
+                    _traderPriceText.FontWeight = FontWeights.SemiBold;
+                }
+            }
+            else
+            {
+                _traderRowBorder.Visibility = Visibility.Visible;
+                _traderRowBorder.Background = BgLoseRowBrush;
+                _traderLabelText.Text = "  NO TRADER BUY";
+                _traderLabelText.Foreground = TextMutedBrush;
+                _traderPriceText.Text = "-";
+                _traderPriceText.Foreground = TextMutedBrush;
+            }
+
+            // 3. Bottom telemetry
+            string ageStr = FormatScanAge(item.LastScanUtc);
+            string offersStr = item.LastOfferCount > 0 ? string.Format("{0} offers", item.LastOfferCount) : "recent";
+            _metaText.Text = string.Format(
+                "{0}x{1} · {2}/slot · {3}{4}",
+                item.Width,
+                item.Height,
+                FormatCompactRub(item.BestPricePerSlot),
+                offersStr,
+                string.IsNullOrEmpty(ageStr) ? "" : (" · " + ageStr));
+
+            Opacity = _state.Opacity;
+            Visibility = Visibility.Visible;
+            UpdateLayout();
+            PositionNearCursor(cursorX, cursorY);
+
+            if (_hwnd != IntPtr.Zero)
+            {
+                NativeMethods.SetWindowPos(
+                    _hwnd,
+                    NativeMethods.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            }
+        }
+
+        private void HideTooltip()
+        {
+            _currentItem = null;
+            Opacity = 0;
+            Visibility = Visibility.Hidden;
+        }
+
+        private void PositionNearCursor(int screenX, int screenY)
+        {
+            double scaleX = 1.0;
+            double scaleY = 1.0;
+            PresentationSource src = PresentationSource.FromVisual(this);
+            if (src != null && src.CompositionTarget != null)
+            {
+                Matrix m = src.CompositionTarget.TransformFromDevice;
+                scaleX = m.M11;
+                scaleY = m.M22;
+            }
+
+            double dipX = screenX * scaleX;
+            double dipY = screenY * scaleY;
+
+            Drawing.Rectangle boundsPx = Forms.Screen.FromPoint(new Drawing.Point(screenX, screenY)).Bounds;
+            double scrLeft = boundsPx.Left * scaleX;
+            double scrTop = boundsPx.Top * scaleY;
+            double scrRight = boundsPx.Right * scaleX;
+            double scrBottom = boundsPx.Bottom * scaleY;
+
+            double w = ActualWidth > 10 ? ActualWidth : 265;
+            double h = ActualHeight > 10 ? ActualHeight : 96;
+
+            double targetX = dipX + 16;
+            double targetY = dipY - h - 14;
+
+            if (targetY < scrTop + 6)
+            {
+                targetY = dipY + 46;
+            }
+            if (targetX + w > scrRight - 6)
+            {
+                targetX = dipX - w - 16;
+            }
+            if (targetX < scrLeft + 6) targetX = scrLeft + 6;
+            if (targetY + h > scrBottom - 6) targetY = scrBottom - h - 6;
+
+            Left = targetX;
+            Top = targetY;
+        }
+
+        // ==================== CURSOR TRACKING & HOVER OCR LOOP ====================
+
+        private void InitTimers()
+        {
+            _cursorFollowTimer = new DispatcherTimer();
+            _cursorFollowTimer.Interval = TimeSpan.FromMilliseconds(16);
+            _cursorFollowTimer.Tick += delegate
+            {
+                if (_isPreviewActive)
+                {
+                    if (DateTime.UtcNow >= _previewEndUtc)
+                    {
+                        _isPreviewActive = false;
+                        HideTooltip();
+                        return;
+                    }
+                    NativeMethods.POINT ptPrev;
+                    if (NativeMethods.GetCursorPos(out ptPrev))
+                    {
+                        PositionNearCursor(ptPrev.X, ptPrev.Y);
+                    }
+                    return;
+                }
+
+                if (_currentItem == null) return;
+
+                if (_isPaused || !IsCursorVisible())
+                {
+                    HideTooltip();
+                    return;
+                }
+
+                NativeMethods.POINT pt;
+                if (NativeMethods.GetCursorPos(out pt))
+                {
+                    int dx = pt.X - _matchedCursorX;
+                    int dy = pt.Y - _matchedCursorY;
+                    if (dx * dx + dy * dy > 65 * 65)
+                    {
+                        HideTooltip();
+                        return;
+                    }
+
+                    PositionNearCursor(pt.X, pt.Y);
+                }
+            };
+            _cursorFollowTimer.Start();
+
+            // Auto-refresh live Flea & trader prices every 5 minutes so prices stay fresh
+            _autoRefreshTimer = new DispatcherTimer();
+            _autoRefreshTimer.Interval = TimeSpan.FromMinutes(5);
+            _autoRefreshTimer.Tick += delegate { LoadCatalogAsync(true); };
+            _autoRefreshTimer.Start();
+        }
+
+        private void StartHoverScannerLoop()
+        {
+            _scanCts = new CancellationTokenSource();
+            CancellationToken ct = _scanCts.Token;
+
+            Task.Run(delegate
+            {
+                int lastScanX = -9999;
+                int lastScanY = -9999;
+                DateTime lastMoveUtc = DateTime.UtcNow;
+                bool scannedSinceMove = false;
+                int consecutiveMisses = 0;
+
+                while (!ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        if (_isPaused || _isPreviewActive || _matcher == null || !_scanner.IsAvailable)
+                        {
+                            Thread.Sleep(200);
+                            continue;
+                        }
+
+                        if (!IsCursorVisible())
+                        {
+                            if (_currentItem != null)
+                            {
+                                Dispatcher.BeginInvoke(new Action(HideTooltip));
+                            }
+                            scannedSinceMove = false;
+                            Thread.Sleep(120);
+                            continue;
+                        }
+
+                        NativeMethods.POINT pt;
+                        if (!NativeMethods.GetCursorPos(out pt))
+                        {
+                            Thread.Sleep(100);
+                            continue;
+                        }
+
+                        int distSq = (pt.X - lastScanX) * (pt.X - lastScanX) + (pt.Y - lastScanY) * (pt.Y - lastScanY);
+                        if (distSq > 25)
+                        {
+                            lastScanX = pt.X;
+                            lastScanY = pt.Y;
+                            lastMoveUtc = DateTime.UtcNow;
+                            scannedSinceMove = false;
+                            Thread.Sleep(55);
+                            continue;
+                        }
+
+                        double msStill = (DateTime.UtcNow - lastMoveUtc).TotalMilliseconds;
+                        if (!scannedSinceMove && msStill < 75)
+                        {
+                            Thread.Sleep(35);
+                            continue;
+                        }
+
+                        if (scannedSinceMove)
+                        {
+                            Thread.Sleep(280);
+                            if (ct.IsCancellationRequested || _isPaused || _isPreviewActive || !IsCursorVisible()) continue;
+
+                            NativeMethods.POINT ptCheck;
+                            if (NativeMethods.GetCursorPos(out ptCheck))
+                            {
+                                if (Math.Abs(ptCheck.X - lastScanX) > 5 || Math.Abs(ptCheck.Y - lastScanY) > 5)
+                                {
+                                    continue;
+                                }
+                            }
+                        }
+
+                        ItemMatcher matcher = _matcher;
+                        if (matcher == null) continue;
+
+                        ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, null);
+                        FleaItemResult matched = matcher.MatchFromOcrLines(scan.RawPassLines);
+                        if (matched == null)
+                        {
+                            matched = matcher.MatchFromOcrLines(scan.ContrastPassLines);
+                        }
+                        scannedSinceMove = true;
+
+                        if (matched != null && matched.HasFleaPrice)
+                        {
+                            consecutiveMisses = 0;
+                            FleaItemResult capturedItem = matched;
+                            int cx = pt.X;
+                            int cy = pt.Y;
+                            Dispatcher.BeginInvoke(new Action(delegate
+                            {
+                                if (!_isPaused && !_isPreviewActive)
+                                {
+                                    DisplayItemTooltip(capturedItem, cx, cy);
+                                }
+                            }));
+                        }
+                        else
+                        {
+                            consecutiveMisses++;
+                            if (consecutiveMisses >= 1 && _currentItem != null)
+                            {
+                                Dispatcher.BeginInvoke(new Action(delegate
+                                {
+                                    if (!_isPreviewActive) HideTooltip();
+                                }));
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        Thread.Sleep(250);
+                    }
+                }
+            }, ct);
+        }
+
+        private static bool IsCursorVisible()
+        {
+            NativeMethods.CURSORINFO ci = new NativeMethods.CURSORINFO();
+            ci.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.CURSORINFO));
+            if (NativeMethods.GetCursorInfo(ref ci))
+            {
+                return (ci.flags & NativeMethods.CURSOR_SHOWING) != 0;
+            }
+            return true;
+        }
+
+        // ==================== CATALOG & TRAY ICON ====================
+
+        private async void LoadCatalogAsync(bool forceRefresh)
+        {
+            string mode = _state.GameMode;
+            string label = mode == "pve" ? "PvE" : "PvP";
+            UpdateTrayTooltip("EFT Flea Overlay (" + label + ") - Syncing prices...");
+
+            try
+            {
+                List<FleaItemResult> catalog = await TarkovApiService.EnsureCatalogLoadedAsync(mode, forceRefresh);
+                ItemMatcher matcher = new ItemMatcher(catalog);
+                _matcher = matcher;
+
+                string readyText = string.Format("EFT Flea Overlay ({0}) - {1} items (5m sync)", label, matcher.FleaItemCount);
+                UpdateTrayTooltip(readyText);
+
+                if (!forceRefresh)
+                {
+                    ShowTrayBalloon(
+                        "EFT Flea & Trader Overlay Ready (" + label + ")",
+                        string.Format("Loaded {0:N0} Flea items + all 9 traders. Auto-syncs every 5 min. Hover any Flea item in-game.", matcher.FleaItemCount));
+                }
+            }
+            catch (Exception ex)
+            {
+                UpdateTrayTooltip("EFT Flea Overlay - Sync failed");
+                ShowTrayBalloon("Price Sync Failed", ex.Message);
+            }
+        }
+
+        private void InitTrayIcon()
+        {
+            _trayIcon = new Forms.NotifyIcon();
+            _trayIcon.Text = "EFT Flea & Trader Cursor Overlay";
+            _trayIcon.Icon = CreateTacticalIcon();
+            _trayIcon.Visible = true;
+
+            Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+
+            _pvpMenuItem = new Forms.ToolStripMenuItem("Mode: PvP (Regular)");
+            _pvpMenuItem.Checked = (_state.GameMode != "pve");
+            _pvpMenuItem.Click += delegate { Dispatcher.Invoke(new Action(delegate { SwitchGameMode("regular"); })); };
+            menu.Items.Add(_pvpMenuItem);
+
+            _pveMenuItem = new Forms.ToolStripMenuItem("Mode: PvE");
+            _pveMenuItem.Checked = (_state.GameMode == "pve");
+            _pveMenuItem.Click += delegate { Dispatcher.Invoke(new Action(delegate { SwitchGameMode("pve"); })); };
+            menu.Items.Add(_pveMenuItem);
+
+            menu.Items.Add(new Forms.ToolStripSeparator());
+
+            _pauseMenuItem = new Forms.ToolStripMenuItem("Pause Hover Detection (F8)");
+            _pauseMenuItem.Click += delegate { Dispatcher.Invoke(new Action(TogglePause)); };
+            menu.Items.Add(_pauseMenuItem);
+
+            menu.Items.Add("Refresh Live Prices Now", null, delegate { Dispatcher.Invoke(new Action(delegate { LoadCatalogAsync(true); })); });
+
+            Forms.ToolStripMenuItem opMenu = new Forms.ToolStripMenuItem("Tooltip Opacity");
+            double[] ops = new double[] { 0.95, 0.85, 0.70 };
+            foreach (double op in ops)
+            {
+                double capturedOp = op;
+                Forms.ToolStripMenuItem item = new Forms.ToolStripMenuItem(Math.Round(op * 100) + "%");
+                item.Click += delegate
+                {
+                    Dispatcher.Invoke(new Action(delegate
+                    {
+                        _state.Opacity = capturedOp;
+                        StateStore.Save(_state);
+                    }));
+                };
+                opMenu.DropDownItems.Add(item);
+            }
+            menu.Items.Add(opMenu);
+
+            menu.Items.Add("Preview Tooltip at Cursor (3s)", null, delegate { Dispatcher.Invoke(new Action(TriggerPreviewAtCursor)); });
+            menu.Items.Add("Debug Snapshot at Cursor (F9)", null, delegate { Dispatcher.Invoke(new Action(RunDebugSnapshot)); });
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add("Exit Overlay", null, delegate { Dispatcher.Invoke(new Action(Close)); });
+
+            _trayIcon.ContextMenuStrip = menu;
+        }
+
+        private void SwitchGameMode(string mode)
+        {
+            if (_state.GameMode == mode) return;
+            _state.GameMode = mode;
+            StateStore.Save(_state);
+            _pvpMenuItem.Checked = (mode != "pve");
+            _pveMenuItem.Checked = (mode == "pve");
+            HideTooltip();
+            LoadCatalogAsync(false);
+        }
+
+        private void TogglePause()
+        {
+            _isPaused = !_isPaused;
+            if (_isPaused)
+            {
+                HideTooltip();
+                _pauseMenuItem.Text = "Resume Hover Detection (F8)";
+                ShowTrayBalloon("EFT Flea Overlay Paused", "Hover price detection paused. Press F8 to resume.");
+            }
+            else
+            {
+                _pauseMenuItem.Text = "Pause Hover Detection (F8)";
+                ShowTrayBalloon("EFT Flea Overlay Active", "Hover over any Flea-sellable item to compare Flea vs Trader.");
+            }
+        }
+
+        private void TriggerPreviewAtCursor()
+        {
+            FleaItemResult demo = new FleaItemResult
+            {
+                Name = "LEDX Skin Transilluminator",
+                ShortName = "LEDX",
+                LastLowPrice = 500000,
+                Low24hPrice = 485555,
+                Avg24hPrice = 567684,
+                LastOfferCount = 58,
+                LastScanUtc = DateTime.UtcNow.AddMinutes(-3),
+                BestTraderPriceRub = 494700,
+                BestTraderNativePrice = 494700,
+                BestTraderCurrency = "RUB",
+                BestTraderName = "Therapist",
+                Width = 1,
+                Height = 1
+            };
+
+            NativeMethods.POINT pt;
+            NativeMethods.GetCursorPos(out pt);
+            _isPreviewActive = true;
+            _previewEndUtc = DateTime.UtcNow.AddSeconds(3);
+            DisplayItemTooltip(demo, pt.X, pt.Y);
+        }
+
+        private void RunDebugSnapshot()
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    NativeMethods.POINT pt;
+                    NativeMethods.GetCursorPos(out pt);
+                    bool cursorVis = IsCursorVisible();
+                    string debugDir = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        ".gemini", "antigravity", "scratch", "tarkov-overlay");
+                    if (!System.IO.Directory.Exists(debugDir))
+                    {
+                        debugDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                    }
+                    string pngPath = System.IO.Path.Combine(debugDir, "last_capture.png");
+                    string logPath = System.IO.Path.Combine(debugDir, "debug.log");
+
+                    ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, pngPath);
+                    ItemMatcher m = _matcher;
+                    FleaItemResult hitRaw = m != null ? m.MatchFromOcrLines(scan.RawPassLines) : null;
+                    FleaItemResult hitContrast = (hitRaw == null && m != null) ? m.MatchFromOcrLines(scan.ContrastPassLines) : null;
+                    FleaItemResult hit = hitRaw ?? hitContrast;
+
+                    string report = string.Format(
+                        "[{0}] Cursor=({1},{2}) Visible={3} CaptureRect={4} CatalogFleaItems={5}\r\n" +
+                        "  Pass1(Raw):      {6}\r\n" +
+                        "  Pass2(Contrast): {7}\r\n" +
+                        "  Match:           {8}\r\n",
+                        DateTime.Now.ToString("HH:mm:ss"),
+                        pt.X, pt.Y, cursorVis,
+                        scan.CaptureRect.ToString(),
+                        m != null ? m.FleaItemCount : -1,
+                        string.Join(" | ", scan.RawPassLines.ToArray()),
+                        string.Join(" | ", scan.ContrastPassLines.ToArray()),
+                        hit != null ? (hit.Name + " | Flea=" + FormatRub(hit.FleaSellPrice) + " | " + hit.BestTraderName + "=" + FormatRub(hit.BestTraderPriceRub)) : "NONE");
+
+                    System.IO.File.WriteAllText(logPath, report);
+
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _isPreviewActive = true;
+                        _previewEndUtc = DateTime.UtcNow.AddSeconds(3.5);
+                        if (hit != null)
+                        {
+                            DisplayItemTooltip(hit, pt.X, pt.Y);
+                        }
+                        else
+                        {
+                            string seen = scan.RawPassLines.Count > 0
+                                ? string.Join(" | ", scan.RawPassLines.ToArray())
+                                : (scan.ContrastPassLines.Count > 0 ? string.Join(" | ", scan.ContrastPassLines.ToArray()) : "(no text detected)");
+                            _cardBorder.BorderBrush = BorderAmberBrush;
+                            _itemNameText.Text = "DEBUG [F9] — No Flea Match";
+                            _modePillText.Text = m != null ? (m.FleaItemCount + " ITEMS") : "LOADING";
+                            _modePillText.Foreground = AccentCyanBrush;
+                            _modePillBorder.BorderBrush = AccentCyanBrush;
+                            _fleaRowBorder.Background = BgLoseRowBrush;
+                            _fleaLabelText.Text = "OCR:";
+                            _fleaLabelText.Foreground = AccentAmberBrush;
+                            _fleaPriceText.Text = seen.Length > 32 ? seen.Substring(0, 32) + "..." : seen;
+                            _fleaPriceText.Foreground = TextPrimaryBrush;
+                            _fleaPriceText.FontSize = 10.5;
+                            _traderRowBorder.Visibility = Visibility.Collapsed;
+                            _metaText.Text = string.Format("Cursor ({0},{1}) · Saved last_capture.png", pt.X, pt.Y);
+                            Opacity = _state.Opacity;
+                            Visibility = Visibility.Visible;
+                            UpdateLayout();
+                            PositionNearCursor(pt.X, pt.Y);
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    ShowTrayBalloon("Debug Snapshot Error", ex.Message);
+                }
+            });
+        }
+
+        private void UpdateTrayTooltip(string text)
+        {
+            if (_trayIcon == null) return;
+            if (text.Length > 63) text = text.Substring(0, 63);
+            _trayIcon.Text = text;
+        }
+
+        private void ShowTrayBalloon(string title, string body)
+        {
+            if (_trayIcon == null) return;
+            try
+            {
+                _trayIcon.ShowBalloonTip(2500, title, body, Forms.ToolTipIcon.None);
+            }
+            catch { }
+        }
+
+        private Drawing.Icon CreateTacticalIcon()
+        {
+            Drawing.Bitmap bmp = new Drawing.Bitmap(32, 32);
+            using (Drawing.Graphics g = Drawing.Graphics.FromImage(bmp))
+            {
+                g.Clear(Drawing.Color.FromArgb(255, 16, 20, 26));
+                using (Drawing.Pen gold = new Drawing.Pen(Drawing.Color.FromArgb(255, 212, 176, 106), 2.5f))
+                {
+                    g.DrawEllipse(gold, 4, 4, 24, 24);
+                }
+                using (Drawing.Font f = new Drawing.Font("Consolas", 14, Drawing.FontStyle.Bold))
+                using (Drawing.SolidBrush b = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 212, 176, 106)))
+                {
+                    g.DrawString("₽", f, b, 6, 4);
+                }
+            }
+            return Drawing.Icon.FromHandle(bmp.GetHicon());
+        }
+
+        private static string FormatRub(int value)
+        {
+            if (value <= 0) return "0 ₽";
+            return string.Format(CultureInfo.InvariantCulture, "{0:N0} ₽", value);
+        }
+
+        private static string FormatCompactRub(int value)
+        {
+            if (value >= 1000000) return string.Format(CultureInfo.InvariantCulture, "{0:0.0}M ₽", value / 1000000.0);
+            if (value >= 10000) return string.Format(CultureInfo.InvariantCulture, "{0:N0}k ₽", Math.Round(value / 1000.0));
+            return FormatRub(value);
+        }
+
+        private static string FormatScanAge(DateTime? scanUtc)
+        {
+            if (!scanUtc.HasValue) return "";
+            TimeSpan span = DateTime.UtcNow - scanUtc.Value;
+            if (span.TotalMinutes < 1) return "just now";
+            if (span.TotalMinutes < 60) return string.Format("{0}m ago", (int)Math.Round(span.TotalMinutes));
+            if (span.TotalHours < 24) return string.Format("{0}h ago", (int)Math.Round(span.TotalHours));
+            return "";
+        }
+    }
+}

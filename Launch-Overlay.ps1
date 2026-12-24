@@ -1,0 +1,65 @@
+$ErrorActionPreference = 'Stop'
+
+if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+        '-STA',
+        '-NoProfile',
+        '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden',
+        '-File', ('"' + $MyInvocation.MyCommand.Path + '"')
+    )
+    exit 0
+}
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$refDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$wpfDir = Join-Path $refDir 'WPF'
+$winmdDir = 'C:\Windows\System32\WinMetadata'
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Web.Extensions, System.Drawing, System.Windows.Forms
+
+$refs = @(
+    (Join-Path $refDir 'System.dll'),
+    (Join-Path $refDir 'System.Core.dll'),
+    (Join-Path $refDir 'System.Runtime.dll'),
+    (Join-Path $wpfDir 'PresentationFramework.dll'),
+    (Join-Path $wpfDir 'PresentationCore.dll'),
+    (Join-Path $wpfDir 'WindowsBase.dll'),
+    (Join-Path $refDir 'System.Xaml.dll'),
+    (Join-Path $refDir 'System.Web.Extensions.dll'),
+    (Join-Path $refDir 'System.Drawing.dll'),
+    (Join-Path $refDir 'System.Windows.Forms.dll'),
+    (Join-Path $winmdDir 'Windows.Foundation.winmd'),
+    (Join-Path $winmdDir 'Windows.Graphics.winmd'),
+    (Join-Path $winmdDir 'Windows.Media.winmd'),
+    (Join-Path $winmdDir 'Windows.Storage.winmd')
+)
+
+$sources = @(
+    (Join-Path $root 'src\NativeMethods.cs'),
+    (Join-Path $root 'src\Models.cs'),
+    (Join-Path $root 'src\TarkovApiService.cs'),
+    (Join-Path $root 'src\ItemMatcher.cs'),
+    (Join-Path $root 'src\HoverOcrScanner.cs'),
+    (Join-Path $root 'src\StateStore.cs'),
+    (Join-Path $root 'src\OverlayWindow.cs'),
+    (Join-Path $root 'src\Program.cs')
+)
+
+$cp = New-Object System.CodeDom.Compiler.CompilerParameters
+$cp.GenerateInMemory = $true
+$cp.GenerateExecutable = $false
+foreach ($r in $refs) {
+    [void]$cp.ReferencedAssemblies.Add($r)
+}
+
+$provider = New-Object Microsoft.CSharp.CSharpCodeProvider
+$results = $provider.CompileAssemblyFromFile($cp, [string[]]$sources)
+
+if ($results.Errors.HasErrors) {
+    $msg = ($results.Errors | ForEach-Object { $_.ToString() }) -join "`r`n"
+    [System.Windows.MessageBox]::Show("Compilation error:`r`n`r`n$msg", "EFT Flea Cursor Overlay", 'OK', 'Error') | Out-Null
+    exit 1
+}
+
+[TarkovOverlay.Program]::Main([string[]]@())

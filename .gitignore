@@ -1,0 +1,6 @@
+*.exe
+*.pdb
+debug.log
+last_capture.png
+bin/
+obj/
