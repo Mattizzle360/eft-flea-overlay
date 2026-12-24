@@ -227,7 +227,8 @@ namespace TarkovOverlay
                         if (t == null) continue;
                         string ts = t.ToString();
                         if (string.Equals(ts, "noFlea", StringComparison.OrdinalIgnoreCase)) r.IsFleaBanned = true;
-                        else if (string.Equals(ts, "gun", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "preset", StringComparison.OrdinalIgnoreCase)) r.IsGun = true;
+                        else if (string.Equals(ts, "gun", StringComparison.OrdinalIgnoreCase)) r.IsGun = true;
+                        else if (string.Equals(ts, "preset", StringComparison.OrdinalIgnoreCase)) { r.IsGun = true; r.IsPreset = true; }
                         else if (string.Equals(ts, "mods", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "pistolGrip", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "suppressor", StringComparison.OrdinalIgnoreCase)) r.IsWeaponMod = true;
                     }
                 }
@@ -283,7 +284,8 @@ namespace TarkovOverlay
                 results.Add(r);
             }
 
-            // Pass 2: sum default gun build Mechanic price (receiver + all containsItems parts)
+            // Pass 2: sum default gun build Mechanic price ONLY for base guns (!IsPreset).
+            // Presets already include all containsItems inside their sellToTrader price — summing again would double-count!
             foreach (KeyValuePair<string, object> kv in itemsMap)
             {
                 Dictionary<string, object> item = kv.Value as Dictionary<string, object>;
@@ -293,7 +295,7 @@ namespace TarkovOverlay
                 if (string.IsNullOrEmpty(itemId)) itemId = kv.Key;
 
                 FleaItemResult r;
-                if (!byId.TryGetValue(itemId, out r) || !r.IsGun) continue;
+                if (!byId.TryGetValue(itemId, out r) || !r.IsGun || r.IsPreset) continue;
 
                 int totalMech = r.MechanicPriceRub;
                 int modCount = 0;

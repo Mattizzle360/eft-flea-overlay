@@ -560,9 +560,9 @@ namespace TarkovOverlay
                 string.IsNullOrEmpty(ageStr) ? "" : (" · " + ageStr));
             _metaText.Foreground = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : TextMutedBrush);
 
-            if (item.IsGun)
+            if (item.IsGun && !item.IsPreset)
             {
-                _gunHintText.Text = "Custom mods? Inspect gun & press F10 for Mechanic total";
+                _gunHintText.Text = "100% stock build · Inspect gun + F10 for custom mods";
                 _gunHintText.Foreground = TextSecondaryBrush;
                 _gunHintText.Visibility = Visibility.Visible;
             }

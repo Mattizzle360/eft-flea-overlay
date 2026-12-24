@@ -62,8 +62,12 @@ namespace TarkovOverlay
         {
             if (catalog == null) return;
 
-            // Count shortName occurrences to prefer highest-value / non-ambiguous shortNames
-            Dictionary<string, FleaItemResult> bestShortMap = new Dictionary<string, FleaItemResult>(StringComparer.Ordinal);
+            // Track how many non-preset items share each ShortName so we NEVER misidentify ambiguous items
+            // (e.g. "GEN M3" shared by 14 different mags, or "SV-98"/"MP7"/"PM" shared by a gun AND its mags!)
+            Dictionary<string, int> shortNameCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            Dictionary<string, FleaItemResult> uniqueShortOwner = new Dictionary<string, FleaItemResult>(StringComparer.Ordinal);
+            Dictionary<string, int> modShortCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            Dictionary<string, FleaItemResult> uniqueModShortOwner = new Dictionary<string, FleaItemResult>(StringComparer.Ordinal);
 
             foreach (FleaItemResult item in catalog)
             {
@@ -80,34 +84,29 @@ namespace TarkovOverlay
                 if (compact.Length >= 5 && !_exactByCompact.ContainsKey(compact)) _exactByCompact[compact] = item;
 
                 string normShort = Normalize(item.ShortName);
-                if (normShort.Length >= 3 && !IsPureNumber(normShort) && !UiStopWords.Contains(normShort))
+                if (!item.IsPreset && normShort.Length >= 3 && !IsPureNumber(normShort) && !UiStopWords.Contains(normShort))
                 {
-                    FleaItemResult existing;
-                    if (!bestShortMap.TryGetValue(normShort, out existing) || PreferShortNameOwner(item, existing))
-                    {
-                        bestShortMap[normShort] = item;
-                    }
+                    int cnt;
+                    shortNameCounts.TryGetValue(normShort, out cnt);
+                    shortNameCounts[normShort] = cnt + 1;
+                    uniqueShortOwner[normShort] = item;
                 }
 
-                if (item.IsGun)
+                // Only index base guns (!IsPreset) for gun lookups so F10 base gun price never double-counts preset parts
+                if (item.IsGun && !item.IsPreset)
                 {
                     if (!_gunByName.ContainsKey(norm)) _gunByName[norm] = item;
                     if (normShort.Length >= 3 && !_gunByShort.ContainsKey(normShort)) _gunByShort[normShort] = item;
                 }
-                if (item.IsWeaponMod)
+                if (item.IsWeaponMod && !item.IsPreset)
                 {
                     if (!_modByName.ContainsKey(norm)) _modByName[norm] = item;
                     if (normShort.Length >= 3 && !IsPureNumber(normShort) && !UiStopWords.Contains(normShort))
                     {
-                        if (!_modByShort.ContainsKey(normShort) || item.MechanicPriceRub > _modByShort[normShort].MechanicPriceRub)
-                        {
-                            _modByShort[normShort] = item;
-                        }
-                        string sc = StripSpaces(ToConfusableKey(normShort));
-                        if (sc.Length >= 3 && (!_modByShortCompact.ContainsKey(sc) || item.MechanicPriceRub > _modByShortCompact[sc].MechanicPriceRub))
-                        {
-                            _modByShortCompact[sc] = item;
-                        }
+                        int mcnt;
+                        modShortCounts.TryGetValue(normShort, out mcnt);
+                        modShortCounts[normShort] = mcnt + 1;
+                        uniqueModShortOwner[normShort] = item;
                     }
                 }
 
@@ -123,13 +122,28 @@ namespace TarkovOverlay
                 bucket.Add(idx);
             }
 
-            foreach (KeyValuePair<string, FleaItemResult> kv in bestShortMap)
+            // Register ONLY strictly unique ShortNames (count == 1) to prevent gun/magazine price mix-ups
+            foreach (KeyValuePair<string, int> kv in shortNameCounts)
             {
-                _exactByShortName[kv.Key] = kv.Value;
+                if (kv.Value != 1) continue;
+                FleaItemResult owner = uniqueShortOwner[kv.Key];
+                _exactByShortName[kv.Key] = owner;
                 string sc = StripSpaces(ToConfusableKey(kv.Key));
                 if (sc.Length >= 4 && !_exactByShortCompact.ContainsKey(sc))
                 {
-                    _exactByShortCompact[sc] = kv.Value;
+                    _exactByShortCompact[sc] = owner;
+                }
+            }
+
+            foreach (KeyValuePair<string, int> kv in modShortCounts)
+            {
+                if (kv.Value != 1) continue;
+                FleaItemResult owner = uniqueModShortOwner[kv.Key];
+                _modByShort[kv.Key] = owner;
+                string sc = StripSpaces(ToConfusableKey(kv.Key));
+                if (sc.Length >= 3 && !_modByShortCompact.ContainsKey(sc))
+                {
+                    _modByShortCompact[sc] = owner;
                 }
             }
 
@@ -137,14 +151,6 @@ namespace TarkovOverlay
             {
                 return b.NormName.Length.CompareTo(a.NormName.Length);
             });
-        }
-
-        private static bool PreferShortNameOwner(FleaItemResult candidate, FleaItemResult existing)
-        {
-            // Prefer base guns over gun presets/mods when they share a shortName like "M4A1", otherwise higher sell value
-            if (candidate.IsGun && !existing.IsGun) return true;
-            if (!candidate.IsGun && existing.IsGun) return false;
-            return candidate.HighestSellPrice > existing.HighestSellPrice;
         }
 
         public FleaItemResult MatchFromSegments(List<OcrTextSegment> segments)
@@ -273,16 +279,16 @@ namespace TarkovOverlay
 
             List<CandidateEntry> cands = BuildCandidatesFromSegments(allSegs);
 
-            // 1. Identify base gun (exact full name, confusable/compact key, substring, or gun shortName)
+            // 1. Identify base gun (!IsPreset only, so receiver price never double-counts preset parts)
             FleaItemResult baseGun = null;
             foreach (CandidateEntry c in cands)
             {
                 FleaItemResult g;
                 if (_gunByName.TryGetValue(c.Text, out g)) { baseGun = g; break; }
                 string conf = ToConfusableKey(c.Text);
-                if (conf.Length >= 5 && _exactByConfusable.TryGetValue(conf, out g) && g.IsGun) { baseGun = g; break; }
+                if (conf.Length >= 5 && _exactByConfusable.TryGetValue(conf, out g) && g.IsGun && !g.IsPreset) { baseGun = g; break; }
                 string compact = StripSpaces(conf);
-                if (compact.Length >= 5 && _exactByCompact.TryGetValue(compact, out g) && g.IsGun) { baseGun = g; break; }
+                if (compact.Length >= 5 && _exactByCompact.TryGetValue(compact, out g) && g.IsGun && !g.IsPreset) { baseGun = g; break; }
             }
             if (baseGun == null)
             {

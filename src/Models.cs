@@ -22,6 +22,7 @@ namespace TarkovOverlay
 
         // Gun & Weapon Mod / Mechanic trade properties
         public bool IsGun { get; set; }
+        public bool IsPreset { get; set; }
         public bool IsWeaponMod { get; set; }
         public int MechanicPriceRub { get; set; }
         public int MechanicDefaultBuildPriceRub { get; set; }
@@ -61,13 +62,14 @@ namespace TarkovOverlay
             get { return !IsFleaBanned && FleaSellPrice > 0; }
         }
 
-        // For guns, use the default assembled build Mechanic price if higher than bare receiver
+        // For base guns (non-presets), use the default assembled build Mechanic price if higher than bare receiver.
+        // Presets already have their full assembled Mechanic price in BestTraderPriceRub / MechanicPriceRub.
         public int EffectiveBestTraderPriceRub
         {
             get
             {
                 int best = BestTraderPriceRub;
-                if (IsGun && MechanicDefaultBuildPriceRub > best)
+                if (IsGun && !IsPreset && MechanicDefaultBuildPriceRub > best)
                 {
                     return MechanicDefaultBuildPriceRub;
                 }
@@ -79,7 +81,7 @@ namespace TarkovOverlay
         {
             get
             {
-                if (IsGun && MechanicDefaultBuildPriceRub > 0 && MechanicDefaultBuildPriceRub >= BestTraderPriceRub)
+                if (IsGun && !IsPreset && MechanicDefaultBuildPriceRub > 0 && MechanicDefaultBuildPriceRub >= BestTraderPriceRub)
                 {
                     return DefaultModCount > 0 ? string.Format("Mechanic (stock+{0})", DefaultModCount) : "Mechanic";
                 }
