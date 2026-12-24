@@ -18,21 +18,28 @@ namespace TarkovOverlay
         private const int HOTKEY_TOGGLE_PAUSE = 9001;
         private const int HOTKEY_DEBUG_SNAPSHOT = 9002;
 
-        private static readonly SolidColorBrush BgTooltipBrush = BrushFromHex("#F00B0E13");
-        private static readonly SolidColorBrush BgWinRowBrush = BrushFromHex("#244ADE80");
-        private static readonly SolidColorBrush BgWinGoldBrush = BrushFromHex("#24D4B06A");
-        private static readonly SolidColorBrush BgLoseRowBrush = BrushFromHex("#FF131820");
-        private static readonly SolidColorBrush DividerBrush = BrushFromHex("#35475569");
-        private static readonly SolidColorBrush BorderGoldBrush = BrushFromHex("#B5D4B06A");
-        private static readonly SolidColorBrush BorderGreenBrush = BrushFromHex("#954ADE80");
-        private static readonly SolidColorBrush BorderAmberBrush = BrushFromHex("#B5F59E0B");
-        private static readonly SolidColorBrush BorderMutedBrush = BrushFromHex("#75475569");
-        private static readonly SolidColorBrush AccentGoldBrush = BrushFromHex("#FFD4B06A");
-        private static readonly SolidColorBrush AccentGreenBrush = BrushFromHex("#FF4ADE80");
-        private static readonly SolidColorBrush AccentAmberBrush = BrushFromHex("#FFF59E0B");
-        private static readonly SolidColorBrush AccentRedBrush = BrushFromHex("#FFEF4444");
+        // Cohesive Tier Palette:
+        //   >= 20,000 RUB/slot -> Vivid YELLOW highlight (PICK UP)
+        //   10,000 - 19,999    -> Cool CYAN (mid value, no yellow)
+        //   < 10,000           -> Muted SLATE GRAY (low value, no yellow)
+        private static readonly SolidColorBrush BgTooltipNormalBrush = BrushFromHex("#F00B0E14");
+        private static readonly SolidColorBrush BgTooltipYellowBrush = BrushFromHex("#F4161409");
+        private static readonly SolidColorBrush BgWinYellowBrush = BrushFromHex("#34FACC15");
+        private static readonly SolidColorBrush BgWinCyanBrush = BrushFromHex("#2438BDF8");
+        private static readonly SolidColorBrush BgWinMutedBrush = BrushFromHex("#2264748B");
+        private static readonly SolidColorBrush BgLoseRowBrush = BrushFromHex("#FF12161E");
+
+        private static readonly SolidColorBrush BorderYellowBrush = BrushFromHex("#FFFACC15");
+        private static readonly SolidColorBrush BorderCyanBrush = BrushFromHex("#9038BDF8");
+        private static readonly SolidColorBrush BorderMutedBrush = BrushFromHex("#65475569");
+        private static readonly SolidColorBrush BorderDebugBrush = BrushFromHex("#B538BDF8");
+
+        private static readonly SolidColorBrush AccentYellowBrush = BrushFromHex("#FFFACC15");
         private static readonly SolidColorBrush AccentCyanBrush = BrushFromHex("#FF38BDF8");
-        private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFF1F5F9");
+        private static readonly SolidColorBrush AccentSlateBrush = BrushFromHex("#FFCBD5E1");
+        private static readonly SolidColorBrush AccentRedBrush = BrushFromHex("#FFEF4444");
+
+        private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFF8FAFC");
         private static readonly SolidColorBrush TextSecondaryBrush = BrushFromHex("#FF94A3B8");
         private static readonly SolidColorBrush TextMutedBrush = BrushFromHex("#FF64748B");
 
@@ -62,6 +69,8 @@ namespace TarkovOverlay
         // UI Elements
         private Border _cardBorder;
         private TextBlock _itemNameText;
+        private Border _tierPillBorder;
+        private TextBlock _tierPillText;
         private Border _modePillBorder;
         private TextBlock _modePillText;
 
@@ -203,19 +212,42 @@ namespace TarkovOverlay
         {
             _cardBorder = new Border
             {
-                Background = BgTooltipBrush,
-                BorderBrush = BorderGoldBrush,
-                BorderThickness = new Thickness(1),
+                Background = BgTooltipNormalBrush,
+                BorderBrush = BorderYellowBrush,
+                BorderThickness = new Thickness(1.5),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(9, 7, 9, 7),
-                MinWidth = 248,
-                MaxWidth = 330
+                MinWidth = 256,
+                MaxWidth = 340
             };
 
             StackPanel stack = new StackPanel();
 
-            // Header row: Item Name + Mode Pill (PVP / PVE)
+            // Header row: Item Name + Optional Yellow 20K+ Pill + Mode Pill (PVP / PVE)
             DockPanel headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+
+            StackPanel badges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            DockPanel.SetDock(badges, Dock.Right);
+
+            _tierPillText = new TextBlock
+            {
+                Text = "20K+/SLOT",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 8.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.Black
+            };
+            _tierPillBorder = new Border
+            {
+                Background = AccentYellowBrush,
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(4, 1, 4, 1),
+                Margin = new Thickness(0, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                Child = _tierPillText
+            };
+            badges.Children.Add(_tierPillBorder);
 
             _modePillText = new TextBlock
             {
@@ -223,20 +255,19 @@ namespace TarkovOverlay
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 8.5,
                 FontWeight = FontWeights.Bold,
-                Foreground = AccentGoldBrush
+                Foreground = TextSecondaryBrush
             };
             _modePillBorder = new Border
             {
-                BorderBrush = AccentGoldBrush,
+                BorderBrush = BorderMutedBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
                 Padding = new Thickness(4, 1, 4, 1),
-                Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = _modePillText
             };
-            DockPanel.SetDock(_modePillBorder, Dock.Right);
-            headerRow.Children.Add(_modePillBorder);
+            badges.Children.Add(_modePillBorder);
+            headerRow.Children.Add(badges);
 
             _itemNameText = new TextBlock
             {
@@ -253,7 +284,7 @@ namespace TarkovOverlay
             // Row 1: FLEA LOWEST CURRENT OFFER (+ live $ / € conversions)
             _fleaRowBorder = new Border
             {
-                Background = BgWinGoldBrush,
+                Background = BgWinYellowBrush,
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(7, 4, 7, 4),
                 Margin = new Thickness(0, 0, 0, 3)
@@ -266,7 +297,7 @@ namespace TarkovOverlay
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 14,
                 FontWeight = FontWeights.Bold,
-                Foreground = AccentGoldBrush,
+                Foreground = AccentYellowBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(10, 0, 0, 0)
             };
@@ -279,7 +310,7 @@ namespace TarkovOverlay
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 10,
                 FontWeight = FontWeights.Bold,
-                Foreground = AccentGoldBrush,
+                Foreground = AccentYellowBrush,
                 VerticalAlignment = VerticalAlignment.Center
             };
             fleaDock.Children.Add(_fleaLabelText);
@@ -360,12 +391,37 @@ namespace TarkovOverlay
             _matchedCursorX = cursorX;
             _matchedCursorY = cursorY;
 
+            // Determine loot value tier from per-slot average (default threshold: 20,000 RUB/slot)
+            int threshold = _state.HighlightPerSlotThreshold > 0 ? _state.HighlightPerSlotThreshold : 20000;
+            bool isYellowLoot = item.BestPricePerSlot >= threshold;
+            bool isMidLoot = !isYellowLoot && item.BestPricePerSlot >= (threshold / 2);
+
+            SolidColorBrush tierAccent = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : AccentSlateBrush);
+            SolidColorBrush tierWinBg = isYellowLoot ? BgWinYellowBrush : (isMidLoot ? BgWinCyanBrush : BgWinMutedBrush);
+            SolidColorBrush tierBorder = isYellowLoot ? BorderYellowBrush : (isMidLoot ? BorderCyanBrush : BorderMutedBrush);
+
+            _cardBorder.Background = isYellowLoot ? BgTooltipYellowBrush : BgTooltipNormalBrush;
+            _cardBorder.BorderBrush = tierBorder;
+            _cardBorder.BorderThickness = isYellowLoot ? new Thickness(1.5) : new Thickness(1.0);
+
+            // Yellow pickup badge shown ONLY for >= 20k/slot items
+            if (isYellowLoot)
+            {
+                _tierPillText.Text = string.Format("{0}K+/SLOT", threshold / 1000);
+                _tierPillBorder.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _tierPillBorder.Visibility = Visibility.Collapsed;
+            }
+
             bool isPve = (_state.GameMode == "pve");
             _modePillText.Text = isPve ? "PVE" : "PVP";
-            _modePillText.Foreground = isPve ? AccentCyanBrush : AccentGoldBrush;
-            _modePillBorder.BorderBrush = isPve ? AccentCyanBrush : AccentGoldBrush;
+            _modePillText.Foreground = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : TextMutedBrush);
+            _modePillBorder.BorderBrush = isYellowLoot ? BorderYellowBrush : (isMidLoot ? BorderCyanBrush : BorderMutedBrush);
 
             _itemNameText.Text = item.Name;
+            _itemNameText.Foreground = isYellowLoot ? TextPrimaryBrush : (isMidLoot ? TextPrimaryBrush : AccentSlateBrush);
 
             bool traderWins = item.TraderBeatsFlea;
             bool fleaWins = item.HasFleaPrice && !traderWins;
@@ -382,19 +438,17 @@ namespace TarkovOverlay
                     "~${0}  ·  ~€{1}",
                     FormatConvertedCurrency(item.FleaSellPrice / usdRate),
                     FormatConvertedCurrency(item.FleaSellPrice / eurRate));
+                _fleaAltCurrencyText.Foreground = isYellowLoot && fleaWins ? BrushFromHex("#FFFEF08A") : TextSecondaryBrush;
                 _fleaAltCurrencyText.Visibility = Visibility.Visible;
 
                 if (fleaWins)
                 {
-                    bool highTier = item.BestPricePerSlot >= 50000;
-                    SolidColorBrush winBrush = highTier ? AccentGoldBrush : AccentGreenBrush;
-                    _fleaRowBorder.Background = highTier ? BgWinGoldBrush : BgWinRowBrush;
+                    _fleaRowBorder.Background = tierWinBg;
                     _fleaLabelText.Text = "★ " + fleaTag;
-                    _fleaLabelText.Foreground = winBrush;
-                    _fleaPriceText.Foreground = winBrush;
+                    _fleaLabelText.Foreground = tierAccent;
+                    _fleaPriceText.Foreground = tierAccent;
                     _fleaPriceText.FontSize = 14;
                     _fleaPriceText.FontWeight = FontWeights.Bold;
-                    _cardBorder.BorderBrush = highTier ? BorderGoldBrush : BorderGreenBrush;
                 }
                 else
                 {
@@ -404,7 +458,6 @@ namespace TarkovOverlay
                     _fleaPriceText.Foreground = TextSecondaryBrush;
                     _fleaPriceText.FontSize = 12.5;
                     _fleaPriceText.FontWeight = FontWeights.SemiBold;
-                    _cardBorder.BorderBrush = BorderAmberBrush;
                 }
             }
             else
@@ -417,7 +470,6 @@ namespace TarkovOverlay
                 _fleaPriceText.FontSize = 11;
                 _fleaPriceText.FontWeight = FontWeights.Bold;
                 _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
-                _cardBorder.BorderBrush = BorderGreenBrush;
             }
 
             // 2. Highest Trader row (best offer across all 9 traders)
@@ -439,16 +491,13 @@ namespace TarkovOverlay
 
                 if (traderWins)
                 {
-                    bool highTier = item.BestPricePerSlot >= 50000;
-                    SolidColorBrush winBrush = highTier ? AccentGoldBrush : AccentGreenBrush;
-                    _traderRowBorder.Background = highTier ? BgWinGoldBrush : BgWinRowBrush;
+                    _traderRowBorder.Background = tierWinBg;
                     _traderLabelText.Text = "★ " + traderUpper;
-                    _traderLabelText.Foreground = winBrush;
+                    _traderLabelText.Foreground = tierAccent;
                     _traderLabelText.FontWeight = FontWeights.Bold;
-                    _traderPriceText.Foreground = winBrush;
+                    _traderPriceText.Foreground = tierAccent;
                     _traderPriceText.FontSize = 14;
                     _traderPriceText.FontWeight = FontWeights.Bold;
-                    _cardBorder.BorderBrush = highTier ? BorderGoldBrush : BorderGreenBrush;
                 }
                 else
                 {
@@ -483,6 +532,7 @@ namespace TarkovOverlay
                 FormatCompactRub(item.BestPricePerSlot),
                 offersPart,
                 string.IsNullOrEmpty(ageStr) ? "" : (" · " + ageStr));
+            _metaText.Foreground = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : TextMutedBrush);
 
             Opacity = _state.Opacity;
             Visibility = Visibility.Visible;
@@ -797,6 +847,29 @@ namespace TarkovOverlay
 
             menu.Items.Add("Refresh Live Prices Now", null, delegate { Dispatcher.Invoke(new Action(delegate { LoadCatalogAsync(true); })); });
 
+            Forms.ToolStripMenuItem threshMenu = new Forms.ToolStripMenuItem("Yellow Highlight Threshold");
+            int[] thresholds = new int[] { 15000, 20000, 25000, 30000 };
+            foreach (int t in thresholds)
+            {
+                int capturedT = t;
+                Forms.ToolStripMenuItem ti = new Forms.ToolStripMenuItem(string.Format("{0:N0} ₽ / slot", t));
+                ti.Checked = (_state.HighlightPerSlotThreshold == t);
+                ti.Click += delegate
+                {
+                    Dispatcher.Invoke(new Action(delegate
+                    {
+                        _state.HighlightPerSlotThreshold = capturedT;
+                        StateStore.Save(_state);
+                        foreach (Forms.ToolStripMenuItem child in threshMenu.DropDownItems)
+                        {
+                            child.Checked = (child == ti);
+                        }
+                    }));
+                };
+                threshMenu.DropDownItems.Add(ti);
+            }
+            menu.Items.Add(threshMenu);
+
             Forms.ToolStripMenuItem opMenu = new Forms.ToolStripMenuItem("Tooltip Opacity");
             double[] ops = new double[] { 0.95, 0.85, 0.70 };
             foreach (double op in ops)
@@ -929,20 +1002,24 @@ namespace TarkovOverlay
                             string seen = scan.RawPassLines.Count > 0
                                 ? string.Join(" | ", scan.RawPassLines.ToArray())
                                 : (scan.ContrastPassLines.Count > 0 ? string.Join(" | ", scan.ContrastPassLines.ToArray()) : "(no text detected)");
-                            _cardBorder.BorderBrush = BorderAmberBrush;
+                            _cardBorder.Background = BgTooltipNormalBrush;
+                            _cardBorder.BorderBrush = BorderDebugBrush;
+                            _cardBorder.BorderThickness = new Thickness(1);
+                            _tierPillBorder.Visibility = Visibility.Collapsed;
                             _itemNameText.Text = "DEBUG [F9] — No Item Match";
                             _modePillText.Text = m != null ? (m.SellableItemCount + " ITEMS") : "LOADING";
                             _modePillText.Foreground = AccentCyanBrush;
                             _modePillBorder.BorderBrush = AccentCyanBrush;
                             _fleaRowBorder.Background = BgLoseRowBrush;
                             _fleaLabelText.Text = "OCR:";
-                            _fleaLabelText.Foreground = AccentAmberBrush;
+                            _fleaLabelText.Foreground = AccentCyanBrush;
                             _fleaPriceText.Text = seen.Length > 32 ? seen.Substring(0, 32) + "..." : seen;
                             _fleaPriceText.Foreground = TextPrimaryBrush;
                             _fleaPriceText.FontSize = 10.5;
                             _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
                             _traderRowBorder.Visibility = Visibility.Collapsed;
                             _metaText.Text = string.Format("Cursor ({0},{1}) · Saved last_capture.png", pt.X, pt.Y);
+                            _metaText.Foreground = TextMutedBrush;
                             Opacity = _state.Opacity;
                             Visibility = Visibility.Visible;
                             UpdateLayout();

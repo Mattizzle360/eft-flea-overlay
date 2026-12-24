@@ -3,6 +3,10 @@
 A lightweight, **100% external** Windows overlay for **Escape from Tarkov** that pops up a compact price comparison card attached to your cursor whenever you hover over **any item that can be sold on the Flea Market or to any Trader** — comparing:
 - **Most recent lowest Flea Market offer** (`lastLowPrice`) with live **`$` (USD)** and **`€` (EUR)** equivalents using Tarkov's live Peacekeeper/Skier exchange rates
 - **Highest buy offer across all 9 traders** (Prapor, Therapist, Fence, Skier, Peacekeeper, Mechanic, Ragman, Jaeger, Ref) + the winning trader's name
+- **Per-slot loot value color coding:**
+  - **Yellow (`20K+/SLOT`)** — Items averaging **≥ 20,000 ₽ per 1×1 slot** (customizable in tray menu) highlight in bright yellow so you know instantly to loot them
+  - **Cyan** — Mid-value items (`10,000 – 19,999 ₽/slot`)
+  - **Muted Slate Gray** — Low-value items (`< 10,000 ₽/slot`)
 
 Whichever pays more is highlighted with **`★`** so you know instantly whether to list it on the Flea Market or sell straight to a trader.
 

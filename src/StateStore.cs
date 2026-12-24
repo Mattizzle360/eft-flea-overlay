@@ -34,6 +34,7 @@ namespace TarkovOverlay
                         if (loaded.Width < 320) loaded.Width = 400;
                         if (loaded.Height < 260) loaded.Height = 460;
                         if (loaded.GameMode != "regular" && loaded.GameMode != "pve") loaded.GameMode = "regular";
+                        if (loaded.HighlightPerSlotThreshold < 1000) loaded.HighlightPerSlotThreshold = 20000;
                         if (loaded.RecentSearches == null) loaded.RecentSearches = new List<string>();
                         return loaded;
                     }

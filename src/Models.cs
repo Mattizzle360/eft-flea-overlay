@@ -93,6 +93,7 @@ namespace TarkovOverlay
         public double Height { get; set; }
         public double Opacity { get; set; }
         public string GameMode { get; set; } // "regular" (PvP) or "pve"
+        public int HighlightPerSlotThreshold { get; set; }
         public List<string> RecentSearches { get; set; }
 
         public OverlayState()
@@ -103,6 +104,7 @@ namespace TarkovOverlay
             Height = 460;
             Opacity = 0.94;
             GameMode = "regular";
+            HighlightPerSlotThreshold = 20000;
             RecentSearches = new List<string>();
         }
     }
