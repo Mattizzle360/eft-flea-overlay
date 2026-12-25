@@ -787,6 +787,16 @@ namespace TarkovOverlay
                             continue;
                         }
 
+                        // Keep cursor price tooltips strictly off the 2nd monitor (only your spawn location appears there!)
+                        if (Forms.Screen.AllScreens.Length > 1 && !Forms.Screen.FromPoint(new Drawing.Point(pt.X, pt.Y)).Primary)
+                        {
+                            if (_currentItem != null) Dispatcher.BeginInvoke(new Action(HideTooltip));
+                            scannedSinceMove = false;
+                            lastScanMatched = false;
+                            Thread.Sleep(120);
+                            continue;
+                        }
+
                         int distSq = (pt.X - lastScanX) * (pt.X - lastScanX) + (pt.Y - lastScanY) * (pt.Y - lastScanY);
                         if (distSq > 25)
                         {
@@ -921,7 +931,7 @@ namespace TarkovOverlay
 
             Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
 
-            menu.Items.Add("Show / Hide Spawn Map on Monitor 2 (F7)", null, delegate { Dispatcher.Invoke(new Action(_mapWindow.ToggleVisible)); });
+            menu.Items.Add("Show / Hide Spawn Location on Monitor 2 (F7)", null, delegate { Dispatcher.Invoke(new Action(_mapWindow.ToggleVisible)); });
             menu.Items.Add(new Forms.ToolStripSeparator());
 
             _pvpMenuItem = new Forms.ToolStripMenuItem("Mode: PvP (Regular)");
