@@ -17,11 +17,10 @@ namespace TarkovOverlay
         public DateTime TimestampLocal { get; set; }
     }
 
-    // 100% external watcher for Escape from Tarkov's native PrintScreen Screenshots folder.
-    // Tarkov itself writes (X, Y, Z) and camera quaternion into the PNG filename when you press PrintScreen.
+    // 100% external watcher for Escape from Tarkov's native Screenshots folder.
+    // Works with ANY key bound to "Take screenshot" in Tarkov Settings -> Controls (PrintScreen, F12, Insert, etc.).
     public sealed class ScreenshotWatcher : IDisposable
     {
-        // Matches Tarkov filename: 2026-12-24[17-01]_124.5, 2.3, -84.2_0.0, 0.71, 0.0, 0.70_12.50 (0).png
         private static readonly Regex CoordsRegex = new Regex(
             @"_(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)_(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)_",
             RegexOptions.Compiled);
@@ -30,6 +29,7 @@ namespace TarkovOverlay
         private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
         private readonly HashSet<string> _attachedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly DateTime _startedUtc;
         private Timer _dirCheckTimer;
         private bool _disposed;
 
@@ -38,11 +38,16 @@ namespace TarkovOverlay
 
         public ScreenshotWatcher()
         {
+            _startedUtc = DateTime.UtcNow;
+
             string myDocs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            string userDocs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents");
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string myPics = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
 
             AddCandidateDir(Path.Combine(myDocs, "Escape from Tarkov", "Screenshots"));
-            AddCandidateDir(Path.Combine(userDocs, "Escape from Tarkov", "Screenshots"));
+            AddCandidateDir(Path.Combine(userProfile, "Documents", "Escape from Tarkov", "Screenshots"));
+            AddCandidateDir(Path.Combine(userProfile, "OneDrive", "Documents", "Escape from Tarkov", "Screenshots"));
+            AddCandidateDir(Path.Combine(myPics, "Escape from Tarkov", "Screenshots"));
         }
 
         private void AddCandidateDir(string dir)
@@ -57,12 +62,13 @@ namespace TarkovOverlay
 
         public void Start()
         {
-            AttachAvailableWatchers();
-            // Periodically check in case the Screenshots folder is created later on first PrintScreen
-            _dirCheckTimer = new Timer(delegate { AttachAvailableWatchers(); }, null, 4000, 4000);
+            AttachAvailableWatchers(false);
+            // Poll every 1.5s so even if Tarkov creates the Screenshots folder for the very first time mid-raid,
+            // we attach immediately AND catch the brand-new screenshot that created it!
+            _dirCheckTimer = new Timer(delegate { AttachAvailableWatchers(true); }, null, 1500, 1500);
         }
 
-        private void AttachAvailableWatchers()
+        private void AttachAvailableWatchers(bool scanRecentOnNewDir)
         {
             if (_disposed) return;
             lock (_watchers)
@@ -81,6 +87,11 @@ namespace TarkovOverlay
                         fsw.EnableRaisingEvents = true;
                         _watchers.Add(fsw);
                         _attachedDirs.Add(dir);
+
+                        if (scanRecentOnNewDir)
+                        {
+                            ScanRecentPngs(dir);
+                        }
                     }
                     catch
                     {
@@ -89,17 +100,41 @@ namespace TarkovOverlay
             }
         }
 
+        private void ScanRecentPngs(string dir)
+        {
+            try
+            {
+                string[] files = Directory.GetFiles(dir, "*.png");
+                DateTime cutoff = DateTime.UtcNow.AddSeconds(-15);
+                if (cutoff < _startedUtc) cutoff = _startedUtc;
+
+                foreach (string f in files)
+                {
+                    DateTime wt = File.GetLastWriteTimeUtc(f);
+                    if (wt >= cutoff)
+                    {
+                        ProcessFile(f);
+                    }
+                }
+            }
+            catch { }
+        }
+
         private void OnFileEvent(object sender, FileSystemEventArgs e)
         {
             if (e == null || string.IsNullOrEmpty(e.FullPath)) return;
+            ProcessFile(e.FullPath);
+        }
 
+        private void ProcessFile(string fullPath)
+        {
             lock (_seenFiles)
             {
-                if (!_seenFiles.Add(e.FullPath)) return;
+                if (!_seenFiles.Add(fullPath)) return;
                 if (_seenFiles.Count > 500) _seenFiles.Clear();
             }
 
-            ScreenshotLocation loc = ParseFilename(e.FullPath);
+            ScreenshotLocation loc = ParseFilename(fullPath);
             if (loc == null) return;
 
             Action<ScreenshotLocation> handler = LocationDetected;
@@ -110,10 +145,9 @@ namespace TarkovOverlay
 
             if (AutoDeleteAfterRead)
             {
-                string pathToDelete = e.FullPath;
+                string pathToDelete = fullPath;
                 ThreadPool.QueueUserWorkItem(delegate
                 {
-                    // Brief delay so Tarkov finishes writing and releasing the PNG file handle
                     Thread.Sleep(600);
                     try { if (File.Exists(pathToDelete)) File.Delete(pathToDelete); } catch { }
                 });
@@ -136,7 +170,6 @@ namespace TarkovOverlay
             if (!TryParseInv(m.Groups[6].Value, out qz)) return null;
             if (!TryParseInv(m.Groups[7].Value, out qw)) return null;
 
-            // Unity quaternion -> horizontal yaw around Y axis (degrees clockwise from +Z)
             double yawRad = Math.Atan2(2.0 * (qy * qw + qx * qz), 1.0 - 2.0 * (qx * qx + qy * qy));
             double yawDeg = yawRad * 180.0 / Math.PI;
             if (yawDeg < 0) yawDeg += 360.0;

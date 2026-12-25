@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -20,7 +21,10 @@ namespace TarkovOverlay
         private static readonly SolidColorBrush BorderGlassBrush = BrushFromHex("#2EFFFFFF");
         private static readonly SolidColorBrush BorderYellowBrush = BrushFromHex("#CCFFD60A");
         private static readonly SolidColorBrush AppleYellowBrush = BrushFromHex("#FFFFD60A");
+        private static readonly SolidColorBrush AppleGreenBrush = BrushFromHex("#FF30D158");
         private static readonly SolidColorBrush AppleCyanBrush = BrushFromHex("#FF64D2FF");
+        private static readonly SolidColorBrush AppleOrangeBrush = BrushFromHex("#FFFF9F0A");
+        private static readonly SolidColorBrush AppleRedBrush = BrushFromHex("#FFFF453A");
         private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFF5F5F7");
         private static readonly SolidColorBrush TextSecondaryBrush = BrushFromHex("#FF98989D");
         private static readonly SolidColorBrush TextMutedBrush = BrushFromHex("#FF636366");
@@ -29,12 +33,17 @@ namespace TarkovOverlay
         private List<TarkovMapData> _maps = new List<TarkovMapData>();
         private TarkovMapData _activeMap;
         private ScreenshotLocation _lastLocation;
+        private MapExtractPoint _selectedExtract;
+        private string _extractFilter = "pmc"; // "pmc", "scav", "all"
 
         private WrapPanel _mapPillPanel;
         private TextBlock _spawnStatusTitle;
         private TextBlock _spawnStatusSub;
+        private TextBlock _enemyWarningText;
         private Canvas _mapCanvas;
+        private StackPanel _extractListPanel;
         private Button _autoDeleteBtn;
+        private Dictionary<string, Button> _filterButtons = new Dictionary<string, Button>();
 
         public event Action<bool> AutoDeleteChanged;
 
@@ -42,7 +51,7 @@ namespace TarkovOverlay
         {
             _state = state;
 
-            Title = "EFT Spawn Location";
+            Title = "EFT Spawn & Extract Map";
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -52,6 +61,7 @@ namespace TarkovOverlay
             ResizeMode = ResizeMode.NoResize;
             FontFamily = new FontFamily("Segoe UI");
 
+            ApplyDarkScrollBarStyle();
             BuildUi();
             PositionOnSecondMonitor();
 
@@ -92,7 +102,7 @@ namespace TarkovOverlay
             }
             _activeMap = chosen ?? _maps[0];
             RebuildMapPills();
-            RefreshView();
+            RefreshMapAndExtracts();
         }
 
         public void PositionOnSecondMonitor()
@@ -123,12 +133,12 @@ namespace TarkovOverlay
             double waW = wa.Width * scaleX;
             double waH = wa.Height * scaleY;
 
-            double w = Math.Min(820, Math.Max(600, waW - 60));
-            double h = Math.Min(760, Math.Max(560, waH - 120));
+            double w = Math.Min(920, Math.Max(640, waW - 48));
+            double h = Math.Min(1180, Math.Max(740, waH - 64));
             Width = Math.Min(w, waW - 24);
             Height = Math.Min(h, waH - 24);
             Left = waLeft + (waW - Width) * 0.5;
-            Top = waTop + (waH - Height) * 0.25;
+            Top = waTop + Math.Min(36, Math.Max(12, (waH - Height) * 0.15));
         }
 
         public void ShowWithoutStealingFocus()
@@ -158,6 +168,7 @@ namespace TarkovOverlay
         {
             if (loc == null) return;
             _lastLocation = loc;
+            _selectedExtract = null;
 
             if (_maps != null && _maps.Count > 0)
             {
@@ -177,7 +188,7 @@ namespace TarkovOverlay
             {
                 ShowWithoutStealingFocus();
             }
-            RefreshView();
+            RefreshMapAndExtracts();
         }
 
         public void TriggerDemoSpawnPin()
@@ -192,7 +203,8 @@ namespace TarkovOverlay
                 WorldYawDeg = 45.0,
                 TimestampLocal = DateTime.Now
             };
-            RefreshView();
+            _selectedExtract = null;
+            RefreshMapAndExtracts();
         }
 
         // ==================== UI CONSTRUCTION ====================
@@ -204,15 +216,17 @@ namespace TarkovOverlay
                 Background = BgCapsuleBrush,
                 BorderBrush = BorderGlassBrush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(22),
-                Padding = new Thickness(16, 14, 16, 16)
+                CornerRadius = new CornerRadius(20),
+                Padding = new Thickness(16, 14, 16, 14)
             };
 
             Grid root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Header
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Map Pills
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Spawn Location Status
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Spawn-Only Map Canvas
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Status Banner
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.25, GridUnitType.Star) }); // Map Canvas
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Extract Filter Bar
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0.95, GridUnitType.Star) }); // Extract List
 
             // 1. Header Bar (draggable)
             DockPanel header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -226,7 +240,7 @@ namespace TarkovOverlay
 
             _autoDeleteBtn = CreatePillButton(_state.AutoDeleteScreenshots ? "Auto-Del: ON" : "Auto-Del: OFF", 10);
             _autoDeleteBtn.Foreground = _state.AutoDeleteScreenshots ? AppleYellowBrush : TextSecondaryBrush;
-            _autoDeleteBtn.ToolTip = "Automatically delete temporary Tarkov PrintScreen PNGs after reading your spawn location";
+            _autoDeleteBtn.ToolTip = "Automatically delete temporary Tarkov screenshot PNGs after pinning your spawn";
             _autoDeleteBtn.Click += delegate
             {
                 _state.AutoDeleteScreenshots = !_state.AutoDeleteScreenshots;
@@ -253,7 +267,8 @@ namespace TarkovOverlay
 
             StackPanel titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             titleStack.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = AppleYellowBrush, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            titleStack.Children.Add(new TextBlock { Text = "Your Spawn Location", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush });
+            titleStack.Children.Add(new TextBlock { Text = "Spawn & Extract Map", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush });
+            titleStack.Children.Add(new TextBlock { Text = "  ·  Take Tarkov screenshot in-raid", FontSize = 11, Foreground = TextSecondaryBrush, VerticalAlignment = VerticalAlignment.Center });
             header.Children.Add(titleStack);
 
             Grid.SetRow(header, 0);
@@ -264,39 +279,97 @@ namespace TarkovOverlay
             Grid.SetRow(_mapPillPanel, 1);
             root.Children.Add(_mapPillPanel);
 
-            // 3. Spawn Location Banner
+            // 3. Status Banner
             Border statusCard = new Border
             {
                 Background = BgSurfaceBrush,
                 BorderBrush = BorderGlassBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(13, 9, 13, 9),
+                Padding = new Thickness(12, 9, 12, 9),
                 Margin = new Thickness(0, 0, 0, 10)
             };
-            StackPanel stStack = new StackPanel();
-            _spawnStatusTitle = new TextBlock { Text = "Press PrintScreen in-raid to show your spawn", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush };
-            _spawnStatusSub = new TextBlock { Text = "Only your spawn pin and facing direction appear here.", FontSize = 11, Foreground = TextSecondaryBrush, Margin = new Thickness(0, 2, 0, 0) };
-            stStack.Children.Add(_spawnStatusTitle);
-            stStack.Children.Add(_spawnStatusSub);
-            statusCard.Child = stStack;
+            DockPanel statusDock = new DockPanel();
+            _enemyWarningText = new TextBlock
+            {
+                Text = "Waiting for screenshot...",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = AppleOrangeBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 0, 0)
+            };
+            DockPanel.SetDock(_enemyWarningText, Dock.Right);
+            statusDock.Children.Add(_enemyWarningText);
+
+            StackPanel stLeft = new StackPanel();
+            _spawnStatusTitle = new TextBlock { Text = "Press your Tarkov screenshot key when you spawn", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush };
+            _spawnStatusSub = new TextBlock { Text = "Tip: On Win11, rebind Tarkov 'Take screenshot' to F12/Insert (or disable Snipping Tool on PrintScreen).", FontSize = 10.5, Foreground = TextSecondaryBrush, Margin = new Thickness(0, 2, 0, 0) };
+            stLeft.Children.Add(_spawnStatusTitle);
+            stLeft.Children.Add(_spawnStatusSub);
+            statusDock.Children.Add(stLeft);
+            statusCard.Child = statusDock;
 
             Grid.SetRow(statusCard, 2);
             root.Children.Add(statusCard);
 
-            // 4. Clean Spawn-Only Map Canvas (ONLY compass grid + your YOU pin & facing cone!)
+            // 4. Interactive Map Canvas
             Border canvasBorder = new Border
             {
-                Background = BrushFromHex("#FF0B0E13"),
+                Background = BrushFromHex("#FF0C0F14"),
                 BorderBrush = BorderGlassBrush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(16),
-                ClipToBounds = true
+                CornerRadius = new CornerRadius(14),
+                ClipToBounds = true,
+                Margin = new Thickness(0, 0, 0, 10)
             };
             _mapCanvas = new Canvas { Background = Brushes.Transparent };
             canvasBorder.Child = _mapCanvas;
             Grid.SetRow(canvasBorder, 3);
             root.Children.Add(canvasBorder);
+
+            // 5. Extract Filter Bar
+            DockPanel filterBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            StackPanel filterPills = new StackPanel { Orientation = Orientation.Horizontal };
+            DockPanel.SetDock(filterPills, Dock.Right);
+
+            string[] filters = new string[] { "pmc", "scav", "all" };
+            foreach (string f in filters)
+            {
+                string captured = f;
+                Button fb = CreatePillButton(f.ToUpperInvariant(), 10);
+                fb.Margin = new Thickness(5, 0, 0, 0);
+                fb.Click += delegate
+                {
+                    _extractFilter = captured;
+                    RefreshMapAndExtracts();
+                };
+                _filterButtons[f] = fb;
+                filterPills.Children.Add(fb);
+            }
+            filterBar.Children.Add(filterPills);
+            filterBar.Children.Add(new TextBlock
+            {
+                Text = "Extracts (click one to draw route line)",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimaryBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            Grid.SetRow(filterBar, 4);
+            root.Children.Add(filterBar);
+
+            // 6. Extracts Scroll List
+            ScrollViewer scroller = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(0, 0, 4, 0)
+            };
+            _extractListPanel = new StackPanel();
+            scroller.Content = _extractListPanel;
+            Grid.SetRow(scroller, 5);
+            root.Children.Add(scroller);
 
             outer.Child = root;
             Content = outer;
@@ -317,19 +390,29 @@ namespace TarkovOverlay
                 pill.Click += delegate
                 {
                     _activeMap = captured;
+                    _selectedExtract = null;
                     _state.SelectedMapName = captured.Name;
                     StateStore.Save(_state);
                     RebuildMapPills();
-                    RefreshView();
+                    RefreshMapAndExtracts();
                 };
                 _mapPillPanel.Children.Add(pill);
             }
         }
 
-        public void RefreshView()
+        public void RefreshMapAndExtracts()
         {
+            foreach (KeyValuePair<string, Button> kv in _filterButtons)
+            {
+                bool active = kv.Key == _extractFilter;
+                kv.Value.Background = active ? BgPillActiveBrush : BgPillBrush;
+                kv.Value.Foreground = active ? AppleYellowBrush : TextSecondaryBrush;
+                kv.Value.BorderBrush = active ? BorderYellowBrush : BorderGlassBrush;
+            }
+
             UpdateStatusBanner();
             RedrawMapCanvas();
+            RebuildExtractList();
         }
 
         private void UpdateStatusBanner()
@@ -338,37 +421,71 @@ namespace TarkovOverlay
 
             if (_lastLocation == null)
             {
-                _spawnStatusTitle.Text = _activeMap.Name + " — Ready for PrintScreen";
-                _spawnStatusSub.Text = "Press PrintScreen when you spawn to plot your exact location and facing direction.";
+                _spawnStatusTitle.Text = _activeMap.Name + " — Waiting for Tarkov screenshot";
+                _spawnStatusSub.Text = "Tip: Rebind Tarkov 'Take screenshot' to F12/Insert (or disable Win11 Snipping Tool on PrintScreen).";
+                _enemyWarningText.Text = string.Format("{0} spawns · {1} extracts", _activeMap.PmcSpawns.Count, _activeMap.Extracts.Count);
+                _enemyWarningText.Foreground = TextSecondaryBrush;
                 return;
             }
 
             double bearing = _activeMap.WorldYawToCompassBearing(_lastLocation.WorldYawDeg);
             string compass = BearingToCardinal(bearing);
-            string sector = ComputeMapSector(_activeMap, _lastLocation.X, _lastLocation.Z);
 
-            // Check if a clean human zone name exists near the spawn
-            string namedZone = "";
-            double bestDist = 90.0;
+            MapSpawnPoint closestZone = null;
+            double closestZoneDist = double.MaxValue;
+            MapSpawnPoint nearestEnemy = null;
+            double nearestEnemyDist = double.MaxValue;
+
             foreach (MapSpawnPoint sp in _activeMap.PmcSpawns)
             {
-                if (string.IsNullOrEmpty(sp.ZoneName)) continue;
                 double d = Dist2D(_lastLocation.X, _lastLocation.Z, sp.X, sp.Z);
-                if (d < bestDist)
+                if (d < closestZoneDist && !string.IsNullOrEmpty(sp.ZoneName))
                 {
-                    bestDist = d;
-                    namedZone = sp.ZoneName;
+                    closestZoneDist = d;
+                    closestZone = sp;
+                }
+                if (d > 35.0 && d < nearestEnemyDist)
+                {
+                    nearestEnemyDist = d;
+                    nearestEnemy = sp;
                 }
             }
 
-            string locationText = !string.IsNullOrEmpty(namedZone)
-                ? string.Format("{0} ({1})", namedZone, sector)
-                : sector;
+            string zoneLabel;
+            if (closestZone != null && closestZoneDist < 90.0 && !string.IsNullOrEmpty(closestZone.ZoneName))
+            {
+                zoneLabel = "Near " + closestZone.ZoneName;
+            }
+            else
+            {
+                MapExtractPoint nearestEx = null;
+                double nearestExDist = double.MaxValue;
+                foreach (MapExtractPoint ex in _activeMap.Extracts)
+                {
+                    double d = Dist2D(_lastLocation.X, _lastLocation.Z, ex.X, ex.Z);
+                    if (d < nearestExDist) { nearestExDist = d; nearestEx = ex; }
+                }
+                zoneLabel = nearestEx != null
+                    ? string.Format("{0:0}m from {1}", nearestExDist, nearestEx.Name)
+                    : "Pinned Spawn";
+            }
 
-            _spawnStatusTitle.Text = string.Format("{0}  ·  {1}", _activeMap.Name, locationText);
+            _spawnStatusTitle.Text = string.Format("{0}  ·  {1}", _activeMap.Name, zoneLabel);
             _spawnStatusSub.Text = string.Format(
                 "Facing {0} ({1:0}°)  ·  Coords ({2:0}, {3:0})  ·  Pinned {4}",
                 compass, bearing, _lastLocation.X, _lastLocation.Z, _lastLocation.TimestampLocal.ToString("HH:mm:ss"));
+
+            if (nearestEnemy != null && nearestEnemyDist < 220.0)
+            {
+                double enemyBrg = BearingBetween(_activeMap, _lastLocation.X, _lastLocation.Z, nearestEnemy.X, nearestEnemy.Z);
+                _enemyWarningText.Text = string.Format("Nearest PMC spawn: {0:0}m {1}", nearestEnemyDist, BearingToCardinal(enemyBrg));
+                _enemyWarningText.Foreground = nearestEnemyDist < 100 ? AppleRedBrush : AppleOrangeBrush;
+            }
+            else
+            {
+                _enemyWarningText.Text = "In-Game Compass North";
+                _enemyWarningText.Foreground = AppleGreenBrush;
+            }
         }
 
         private void RedrawMapCanvas()
@@ -380,7 +497,6 @@ namespace TarkovOverlay
             double ch = _mapCanvas.ActualHeight;
             if (cw < 80 || ch < 80) return;
 
-            // Compute North-Up bounding box of the map (used purely for accurate map framing, nothing else drawn!)
             double minE = double.MaxValue, maxE = double.MinValue;
             double minN = double.MaxValue, maxN = double.MinValue;
 
@@ -408,68 +524,144 @@ namespace TarkovOverlay
 
             if (minE >= maxE || minN >= maxN) return;
 
-            double pad = 44.0;
+            double pad = 42.0;
             double spanE = Math.Max(40.0, maxE - minE);
             double spanN = Math.Max(40.0, maxN - minN);
             double scale = Math.Min((cw - pad * 2) / spanE, (ch - pad * 2) / spanN);
             double offsetX = (cw - spanE * scale) * 0.5;
             double offsetY = (ch - spanN * scale) * 0.5;
 
-            // Subtle radar grid
-            SolidColorBrush gridBrush = BrushFromHex("#14FFFFFF");
-            for (double gx = 40; gx < cw; gx += 48)
-            {
-                _mapCanvas.Children.Add(new Line { X1 = gx, Y1 = 0, X2 = gx, Y2 = ch, Stroke = gridBrush, StrokeThickness = 1 });
-            }
-            for (double gy = 40; gy < ch; gy += 48)
-            {
-                _mapCanvas.Children.Add(new Line { X1 = 0, Y1 = gy, X2 = cw, Y2 = gy, Stroke = gridBrush, StrokeThickness = 1 });
-            }
-
-            // Subtle map boundary rectangle so your relative position on the map is immediately clear
-            Rectangle mapBoundsRect = new Rectangle
-            {
-                Width = spanE * scale,
-                Height = spanN * scale,
-                Stroke = BrushFromHex("#24FFFFFF"),
-                StrokeThickness = 1,
-                StrokeDashArray = new DoubleCollection { 4, 4 },
-                RadiusX = 8,
-                RadiusY = 8
-            };
-            Canvas.SetLeft(mapBoundsRect, offsetX);
-            Canvas.SetTop(mapBoundsRect, offsetY);
-            _mapCanvas.Children.Add(mapBoundsRect);
-
-            // Center crosshair lines inside map boundary
-            double midX = offsetX + (spanE * scale) * 0.5;
-            double midY = offsetY + (spanN * scale) * 0.5;
-            _mapCanvas.Children.Add(new Line { X1 = offsetX, Y1 = midY, X2 = offsetX + spanE * scale, Y2 = midY, Stroke = BrushFromHex("#1AFFFFFF"), StrokeThickness = 1 });
-            _mapCanvas.Children.Add(new Line { X1 = midX, Y1 = offsetY, X2 = midX, Y2 = offsetY + spanN * scale, Stroke = BrushFromHex("#1AFFFFFF"), StrokeThickness = 1 });
-
-            // Cardinal compass letters (N / S / E / W)
-            AddCompassLetter("N", cw * 0.5 - 6, 8, AppleYellowBrush);
-            AddCompassLetter("S", cw * 0.5 - 5, ch - 22, TextMutedBrush);
-            AddCompassLetter("W", 10, ch * 0.5 - 8, TextMutedBrush);
-            AddCompassLetter("E", cw - 20, ch * 0.5 - 8, TextMutedBrush);
-
-            // ONLY draw YOUR spawn location pin + facing direction cone (nothing else!)
-            if (_lastLocation != null)
+            Func<double, double, Point> toCanvas = delegate(double worldX, double worldZ)
             {
                 double ex, ny;
-                _activeMap.WorldToNorthUp(_lastLocation.X, _lastLocation.Z, out ex, out ny);
-                Point pYou = new Point(offsetX + (ex - minE) * scale, offsetY + (maxN - ny) * scale);
+                _activeMap.WorldToNorthUp(worldX, worldZ, out ex, out ny);
+                double px = offsetX + (ex - minE) * scale;
+                double py = offsetY + (maxN - ny) * scale;
+                return new Point(px, py);
+            };
 
+            SolidColorBrush gridBrush = BrushFromHex("#14FFFFFF");
+            for (double gx = 40; gx < cw; gx += 48)
+                _mapCanvas.Children.Add(new Line { X1 = gx, Y1 = 0, X2 = gx, Y2 = ch, Stroke = gridBrush, StrokeThickness = 1 });
+            for (double gy = 40; gy < ch; gy += 48)
+                _mapCanvas.Children.Add(new Line { X1 = 0, Y1 = gy, X2 = cw, Y2 = gy, Stroke = gridBrush, StrokeThickness = 1 });
+
+            AddCompassLetter("N", cw * 0.5 - 6, 6, AppleYellowBrush);
+            AddCompassLetter("S", cw * 0.5 - 5, ch - 20, TextMutedBrush);
+            AddCompassLetter("W", 8, ch * 0.5 - 8, TextMutedBrush);
+            AddCompassLetter("E", cw - 18, ch * 0.5 - 8, TextMutedBrush);
+
+            // 1. PMC Spawns (nearby enemy spawns 35m-180m highlighted in Apple Orange)
+            foreach (MapSpawnPoint sp in _activeMap.PmcSpawns)
+            {
+                Point p = toCanvas(sp.X, sp.Z);
+                double spDist = _lastLocation != null ? Dist2D(_lastLocation.X, _lastLocation.Z, sp.X, sp.Z) : 9999.0;
+                bool nearDanger = (_lastLocation != null && spDist > 35.0 && spDist <= 180.0);
+                Ellipse dot = new Ellipse
+                {
+                    Width = nearDanger ? 7.5 : 4.5,
+                    Height = nearDanger ? 7.5 : 4.5,
+                    Fill = nearDanger ? AppleOrangeBrush : BrushFromHex("#4598989D"),
+                    ToolTip = string.IsNullOrEmpty(sp.ZoneName) ? "PMC Spawn" : ("PMC Spawn: " + sp.ZoneName)
+                };
+                Canvas.SetLeft(dot, p.X - dot.Width * 0.5);
+                Canvas.SetTop(dot, p.Y - dot.Height * 0.5);
+                _mapCanvas.Children.Add(dot);
+            }
+
+            TextBlock legend = new TextBlock
+            {
+                Text = "In-Game Compass ↑N  ·  Green=PMC  Cyan=Scav  Orange=Nearby PMC Spawn",
+                FontSize = 8.5,
+                Foreground = TextMutedBrush,
+                Background = BrushFromHex("#9907090C"),
+                Padding = new Thickness(5, 2, 5, 2)
+            };
+            Canvas.SetLeft(legend, 8);
+            Canvas.SetTop(legend, 6);
+            _mapCanvas.Children.Add(legend);
+
+            // 2. Extracts
+            List<MapExtractPoint> visibleExtracts = GetFilteredExtracts();
+            HashSet<string> labeledNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (MapExtractPoint ex in visibleExtracts)
+            {
+                MapExtractPoint capturedEx = ex;
+                Point p = toCanvas(ex.X, ex.Z);
+                bool isSel = (_selectedExtract != null && _selectedExtract == ex);
+                SolidColorBrush color = ex.Faction == "pmc" ? AppleGreenBrush : (ex.Faction == "scav" ? AppleCyanBrush : AppleYellowBrush);
+
+                Ellipse dot = new Ellipse
+                {
+                    Width = isSel ? 12 : 8.5,
+                    Height = isSel ? 12 : 8.5,
+                    Fill = color,
+                    Stroke = isSel ? Brushes.White : Brushes.Black,
+                    StrokeThickness = isSel ? 1.5 : 1.0,
+                    Cursor = Cursors.Hand,
+                    ToolTip = ex.Name + " (" + ex.Faction.ToUpperInvariant() + ")"
+                };
+                dot.MouseLeftButtonUp += delegate
+                {
+                    _selectedExtract = capturedEx;
+                    RefreshMapAndExtracts();
+                };
+                Canvas.SetLeft(dot, p.X - dot.Width * 0.5);
+                Canvas.SetTop(dot, p.Y - dot.Height * 0.5);
+                _mapCanvas.Children.Add(dot);
+
+                if (labeledNames.Add(ex.Name) || isSel)
+                {
+                    TextBlock lbl = new TextBlock
+                    {
+                        Text = ex.Name,
+                        FontSize = isSel ? 10 : 8.5,
+                        FontWeight = isSel ? FontWeights.Bold : FontWeights.SemiBold,
+                        Foreground = isSel ? Brushes.White : color,
+                        Background = BrushFromHex("#B007090C"),
+                        Padding = new Thickness(3, 1, 3, 1),
+                        IsHitTestVisible = false
+                    };
+                    double lx = Math.Max(22, Math.Min(cw - 110, p.X + 7));
+                    double ly = Math.Max(22, Math.Min(ch - 24, p.Y - 8));
+                    Canvas.SetLeft(lbl, lx);
+                    Canvas.SetTop(lbl, ly);
+                    _mapCanvas.Children.Add(lbl);
+                }
+            }
+
+            // 3. Route Line to Selected Extract
+            if (_lastLocation != null && _selectedExtract != null)
+            {
+                Point pYou = toCanvas(_lastLocation.X, _lastLocation.Z);
+                Point pDst = toCanvas(_selectedExtract.X, _selectedExtract.Z);
+                _mapCanvas.Children.Add(new Line
+                {
+                    X1 = pYou.X,
+                    Y1 = pYou.Y,
+                    X2 = pDst.X,
+                    Y2 = pDst.Y,
+                    Stroke = AppleYellowBrush,
+                    StrokeThickness = 2.0,
+                    StrokeDashArray = new DoubleCollection { 4, 3 }
+                });
+            }
+
+            // 4. Glowing YOU Pin + Facing Vision Cone
+            if (_lastLocation != null)
+            {
+                Point pYou = toCanvas(_lastLocation.X, _lastLocation.Z);
                 double bearingDeg = _activeMap.WorldYawToCompassBearing(_lastLocation.WorldYawDeg);
                 double radCenter = (bearingDeg - 90.0) * Math.PI / 180.0;
-                double coneLen = 52.0;
-                double spread = 25.0 * Math.PI / 180.0;
+                double coneLen = 44.0;
+                double spread = 24.0 * Math.PI / 180.0;
 
                 Polygon cone = new Polygon
                 {
-                    Fill = BrushFromHex("#48FFD60A"),
-                    Stroke = BrushFromHex("#A0FFD60A"),
-                    StrokeThickness = 1.2
+                    Fill = BrushFromHex("#44FFD60A"),
+                    Stroke = BrushFromHex("#90FFD60A"),
+                    StrokeThickness = 1
                 };
                 cone.Points.Add(pYou);
                 cone.Points.Add(new Point(pYou.X + Math.Cos(radCenter - spread) * coneLen, pYou.Y + Math.Sin(radCenter - spread) * coneLen));
@@ -478,71 +670,132 @@ namespace TarkovOverlay
 
                 Ellipse halo = new Ellipse
                 {
-                    Width = 26,
-                    Height = 26,
-                    Fill = BrushFromHex("#32FFD60A"),
+                    Width = 22,
+                    Height = 22,
+                    Fill = BrushFromHex("#30FFD60A"),
                     Stroke = AppleYellowBrush,
-                    StrokeThickness = 1.4
+                    StrokeThickness = 1.2
                 };
-                Canvas.SetLeft(halo, pYou.X - 13);
-                Canvas.SetTop(halo, pYou.Y - 13);
+                Canvas.SetLeft(halo, pYou.X - 11);
+                Canvas.SetTop(halo, pYou.Y - 11);
                 _mapCanvas.Children.Add(halo);
 
                 Ellipse centerDot = new Ellipse
                 {
-                    Width = 11,
-                    Height = 11,
+                    Width = 10,
+                    Height = 10,
                     Fill = AppleYellowBrush,
                     Stroke = Brushes.Black,
                     StrokeThickness = 1.5
                 };
-                Canvas.SetLeft(centerDot, pYou.X - 5.5);
-                Canvas.SetTop(centerDot, pYou.Y - 5.5);
+                Canvas.SetLeft(centerDot, pYou.X - 5);
+                Canvas.SetTop(centerDot, pYou.Y - 5);
                 _mapCanvas.Children.Add(centerDot);
 
                 Border youBadge = new Border
                 {
                     Background = AppleYellowBrush,
-                    CornerRadius = new CornerRadius(7),
-                    Padding = new Thickness(7, 2, 7, 2),
-                    Child = new TextBlock { Text = "YOU", FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Brushes.Black }
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    Child = new TextBlock { Text = "YOU", FontSize = 8.5, FontWeight = FontWeights.Bold, Foreground = Brushes.Black }
                 };
-                Canvas.SetLeft(youBadge, pYou.X - 17);
-                Canvas.SetTop(youBadge, pYou.Y + 14);
+                Canvas.SetLeft(youBadge, pYou.X - 14);
+                Canvas.SetTop(youBadge, pYou.Y + 11);
                 _mapCanvas.Children.Add(youBadge);
             }
         }
 
-        private string ComputeMapSector(TarkovMapData map, double worldX, double worldZ)
-        {
-            double minE = double.MaxValue, maxE = double.MinValue;
-            double minN = double.MaxValue, maxN = double.MinValue;
-            foreach (MapSpawnPoint sp in map.PmcSpawns)
-            {
-                double ex, ny;
-                map.WorldToNorthUp(sp.X, sp.Z, out ex, out ny);
-                if (ex < minE) minE = ex; if (ex > maxE) maxE = ex;
-                if (ny < minN) minN = ny; if (ny > maxN) maxN = ny;
-            }
-            if (minE >= maxE || minN >= maxN) return "Pinned Spawn";
-
-            double px, py;
-            map.WorldToNorthUp(worldX, worldZ, out px, out py);
-            double normE = (px - minE) / (maxE - minE); // 0 = West, 1 = East
-            double normN = (py - minN) / (maxN - minN); // 0 = South, 1 = North
-
-            string ns = normN > 0.65 ? "North" : (normN < 0.35 ? "South" : "");
-            string ew = normE > 0.65 ? "East" : (normE < 0.35 ? "West" : "");
-            if (ns == "" && ew == "") return "Center Sector";
-            return (ns + (ns != "" && ew != "" ? "-" : "") + ew) + " Sector";
-        }
-
         private void AddCompassLetter(string text, double x, double y, SolidColorBrush color)
         {
-            TextBlock tb = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.Bold, Foreground = color };
+            TextBlock tb = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = color };
             Canvas.SetLeft(tb, x);
             Canvas.SetTop(tb, y);
             _mapCanvas.Children.Add(tb);
+        }
+
+        private List<MapExtractPoint> GetFilteredExtracts()
+        {
+            List<MapExtractPoint> list = new List<MapExtractPoint>();
+            if (_activeMap == null) return list;
+
+            foreach (MapExtractPoint ex in _activeMap.Extracts)
+            {
+                if (_extractFilter == "pmc" && ex.Faction != "pmc" && ex.Faction != "shared") continue;
+                if (_extractFilter == "scav" && ex.Faction != "scav" && ex.Faction != "shared") continue;
+                list.Add(ex);
+            }
+
+            if (_lastLocation != null)
+            {
+                list.Sort(delegate(MapExtractPoint a, MapExtractPoint b)
+                {
+                    double da = Dist2D(_lastLocation.X, _lastLocation.Z, a.X, a.Z);
+                    double db = Dist2D(_lastLocation.X, _lastLocation.Z, b.X, b.Z);
+                    return da.CompareTo(db);
+                });
+            }
+            return list;
+        }
+
+        private void RebuildExtractList()
+        {
+            _extractListPanel.Children.Clear();
+            if (_activeMap == null) return;
+
+            List<MapExtractPoint> items = GetFilteredExtracts();
+            double myBearing = _lastLocation != null ? _activeMap.WorldYawToCompassBearing(_lastLocation.WorldYawDeg) : 0;
+
+            foreach (MapExtractPoint ex in items)
+            {
+                MapExtractPoint captured = ex;
+                bool isSel = (_selectedExtract == ex);
+                SolidColorBrush sideBrush = ex.Faction == "pmc" ? AppleGreenBrush : (ex.Faction == "scav" ? AppleCyanBrush : AppleYellowBrush);
+
+                Border row = new Border
+                {
+                    Background = isSel ? BrushFromHex("#24FFD60A") : BgSurfaceBrush,
+                    BorderBrush = isSel ? BorderYellowBrush : BorderGlassBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = new Thickness(0, 0, 0, 5),
+                    Cursor = Cursors.Hand
+                };
+                row.MouseLeftButtonUp += delegate
+                {
+                    _selectedExtract = captured;
+                    RefreshMapAndExtracts();
+                };
+
+                DockPanel dock = new DockPanel();
+
+                if (_lastLocation != null)
+                {
+                    double dist = Dist2D(_lastLocation.X, _lastLocation.Z, ex.X, ex.Z);
+                    double brg = BearingBetween(_activeMap, _lastLocation.X, _lastLocation.Z, ex.X, ex.Z);
+                    string turn = RelativeTurnText(myBearing, brg);
+
+                    StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(right, Dock.Right);
+                    right.Children.Add(new TextBlock
+                    {
+                        Text = string.Format("{0:0}m  {1}  ·  {2}", dist, BearingToCardinal(brg), turn),
+                        FontSize = 11,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = isSel ? AppleYellowBrush : TextSecondaryBrush
+                    });
+                    dock.Children.Add(right);
+                }
+
+                StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                left.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = sideBrush, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+                left.Children.Add(new TextBlock { Text = ex.Name, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush });
+                left.Children.Add(new TextBlock { Text = "  " + ex.Faction.ToUpperInvariant(), FontSize = 9.5, Foreground = sideBrush, VerticalAlignment = VerticalAlignment.Center });
+                dock.Children.Add(left);
+
+                row.Child = dock;
+                _extractListPanel.Children.Add(row);
+            }
         }
 
         private static double Dist2D(double x1, double z1, double x2, double z2)
@@ -552,11 +805,30 @@ namespace TarkovOverlay
             return Math.Sqrt(dx * dx + dz * dz);
         }
 
+        private static double BearingBetween(TarkovMapData map, double x1, double z1, double x2, double z2)
+        {
+            double e1, n1, e2, n2;
+            map.WorldToNorthUp(x1, z1, out e1, out n1);
+            map.WorldToNorthUp(x2, z2, out e2, out n2);
+            double deg = Math.Atan2(e2 - e1, n2 - n1) * 180.0 / Math.PI;
+            if (deg < 0) deg += 360.0;
+            return deg;
+        }
+
         private static string BearingToCardinal(double deg)
         {
             string[] dirs = new string[] { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
             int idx = (int)Math.Round(deg / 45.0) % 8;
             return dirs[idx];
+        }
+
+        private static string RelativeTurnText(double facingDeg, double targetDeg)
+        {
+            double diff = ((targetDeg - facingDeg + 540.0) % 360.0) - 180.0;
+            double abs = Math.Abs(diff);
+            if (abs <= 25.0) return "Straight Ahead";
+            if (abs >= 155.0) return "Behind You";
+            return diff > 0 ? string.Format("Right {0:0}°", abs) : string.Format("Left {0:0}°", abs);
         }
 
         private Button CreatePillButton(string text, double fontSize)
@@ -590,6 +862,34 @@ namespace TarkovOverlay
             tpl.VisualTree = bd;
             btn.Template = tpl;
             return btn;
+        }
+
+        private void ApplyDarkScrollBarStyle()
+        {
+            string xaml =
+                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' " +
+                "       TargetType='{x:Type ScrollBar}'>" +
+                "  <Setter Property='Width' Value='6'/>" +
+                "  <Setter Property='MinWidth' Value='6'/>" +
+                "  <Setter Property='Background' Value='Transparent'/>" +
+                "  <Setter Property='Template'>" +
+                "    <Setter.Value>" +
+                "      <ControlTemplate TargetType='{x:Type ScrollBar}'>" +
+                "        <Grid Background='Transparent'>" +
+                "          <Track x:Name='PART_Track' IsDirectionReversed='True'>" +
+                "            <Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0' Focusable='False'/></Track.DecreaseRepeatButton>" +
+                "            <Track.Thumb><Thumb Margin='1,0,1,0'><Thumb.Template><ControlTemplate TargetType='{x:Type Thumb}'><Border Background='#50FFFFFF' CornerRadius='3'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
+                "            <Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0' Focusable='False'/></Track.IncreaseRepeatButton>" +
+                "          </Track>" +
+                "        </Grid>" +
+                "      </ControlTemplate>" +
+                "    </Setter.Value>" +
+                "  </Setter>" +
+                "</Style>";
+
+            Style sbStyle = (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+            Resources.Add(typeof(ScrollBar), sbStyle);
         }
     }
 }
