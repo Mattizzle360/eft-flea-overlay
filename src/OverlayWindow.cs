@@ -43,6 +43,7 @@ namespace TarkovOverlay
         private readonly OverlayState _state;
         private readonly HoverOcrScanner _scanner;
         private readonly ScreenshotWatcher _screenshotWatcher;
+        private readonly TarkovLogWatcher _logWatcher;
         private readonly MapWindow _mapWindow;
 
         private HwndSource _hwndSource;
@@ -93,6 +94,10 @@ namespace TarkovOverlay
             {
                 _screenshotWatcher.AutoDeleteAfterRead = enabled;
             };
+
+            _logWatcher = new TarkovLogWatcher();
+            _logWatcher.RaidMapDetected += OnLogRaidMapDetected;
+            _logWatcher.RaidEnded += OnLogRaidEnded;
 
             Title = "EFT Dynamic Island Overlay";
             WindowStyle = WindowStyle.None;
@@ -165,6 +170,7 @@ namespace TarkovOverlay
             LoadCatalogAsync(false);
             LoadMapsAsync();
             _screenshotWatcher.Start();
+            _logWatcher.Start();
             StartHoverScannerLoop();
         }
 
@@ -173,6 +179,22 @@ namespace TarkovOverlay
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 _mapWindow.ApplyScreenshotLocation(loc, true);
+            }));
+        }
+
+        private void OnLogRaidMapDetected(string normalizedMapName)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                _mapWindow.ApplyQueuedMapFromLog(normalizedMapName, true);
+            }));
+        }
+
+        private void OnLogRaidEnded()
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                _mapWindow.OnRaidEndedFromLog();
             }));
         }
 
@@ -211,6 +233,7 @@ namespace TarkovOverlay
             if (_cursorFollowTimer != null) _cursorFollowTimer.Stop();
             if (_autoRefreshTimer != null) _autoRefreshTimer.Stop();
             if (_screenshotWatcher != null) _screenshotWatcher.Dispose();
+            if (_logWatcher != null) _logWatcher.Dispose();
             StateStore.Save(_state);
 
             if (_hwnd != IntPtr.Zero)

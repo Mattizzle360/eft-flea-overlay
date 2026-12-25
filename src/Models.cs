@@ -145,6 +145,7 @@ namespace TarkovOverlay
         public int HighlightPerSlotThreshold { get; set; }
         public string SelectedMapName { get; set; }
         public bool AutoDeleteScreenshots { get; set; }
+        public List<string> PinnedTasks { get; set; }
         public List<string> RecentSearches { get; set; }
 
         public OverlayState()
@@ -158,6 +159,7 @@ namespace TarkovOverlay
             HighlightPerSlotThreshold = 20000;
             SelectedMapName = "Customs";
             AutoDeleteScreenshots = false;
+            PinnedTasks = new List<string>();
             RecentSearches = new List<string>();
         }
     }

@@ -16,7 +16,7 @@ $refDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 $wpfDir = Join-Path $refDir 'WPF'
 $winmdDir = 'C:\Windows\System32\WinMetadata'
 
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Web.Extensions, System.Drawing, System.Windows.Forms
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Xml, System.Web.Extensions, System.Drawing, System.Windows.Forms
 
 $refs = @(
     (Join-Path $refDir 'System.dll'),
@@ -27,6 +27,7 @@ $refs = @(
     (Join-Path $wpfDir 'PresentationCore.dll'),
     (Join-Path $wpfDir 'WindowsBase.dll'),
     (Join-Path $refDir 'System.Xaml.dll'),
+    (Join-Path $refDir 'System.Xml.dll'),
     (Join-Path $refDir 'System.Web.Extensions.dll'),
     (Join-Path $refDir 'System.Drawing.dll'),
     (Join-Path $refDir 'System.Windows.Forms.dll'),
@@ -41,6 +42,8 @@ $sources = @(
     (Join-Path $root 'src\Models.cs'),
     (Join-Path $root 'src\TarkovApiService.cs'),
     (Join-Path $root 'src\MapDataService.cs'),
+    (Join-Path $root 'src\MapImageService.cs'),
+    (Join-Path $root 'src\TarkovLogWatcher.cs'),
     (Join-Path $root 'src\ScreenshotWatcher.cs'),
     (Join-Path $root 'src\MapWindow.cs'),
     (Join-Path $root 'src\ItemMatcher.cs'),
@@ -57,13 +60,27 @@ foreach ($r in $refs) {
     [void]$cp.ReferencedAssemblies.Add($r)
 }
 
-$provider = New-Object Microsoft.CSharp.CSharpCodeProvider
-$results = $provider.CompileAssemblyFromFile($cp, [string[]]$sources)
+try {
+    $provider = New-Object Microsoft.CSharp.CSharpCodeProvider
+    $results = $provider.CompileAssemblyFromFile($cp, [string[]]$sources)
 
-if ($results.Errors.HasErrors) {
-    $msg = ($results.Errors | ForEach-Object { $_.ToString() }) -join "`r`n"
-    [System.Windows.MessageBox]::Show("Compilation error:`r`n`r`n$msg", "EFT Flea Cursor Overlay", 'OK', 'Error') | Out-Null
+    if ($results.Errors.HasErrors) {
+        $msg = ($results.Errors | ForEach-Object { $_.ToString() }) -join "`r`n"
+        $logDir = Join-Path $env:APPDATA 'TarkovFleaOverlay'
+        if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+        Set-Content -Path (Join-Path $logDir 'startup.log') -Value ("[" + (Get-Date) + "] COMPILE ERROR:`r`n" + $msg) -Encoding UTF8
+        [System.Windows.MessageBox]::Show("Compilation error:`r`n`r`n$msg", "EFT Flea Cursor Overlay", 'OK', 'Error') | Out-Null
+        exit 1
+    }
+
+    [TarkovOverlay.Program]::Main([string[]]@())
+} catch {
+    $errText = $_.Exception.ToString()
+    try {
+        $logDir = Join-Path $env:APPDATA 'TarkovFleaOverlay'
+        if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+        Set-Content -Path (Join-Path $logDir 'startup.log') -Value ("[" + (Get-Date) + "] LAUNCH ERROR:`r`n" + $errText) -Encoding UTF8
+    } catch {}
+    [System.Windows.MessageBox]::Show("Failed to launch EFT Flea Overlay:`r`n`r`n$errText", "EFT Flea Cursor Overlay", 'OK', 'Error') | Out-Null
     exit 1
 }
-
-[TarkovOverlay.Program]::Main([string[]]@())
