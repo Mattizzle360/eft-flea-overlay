@@ -7,6 +7,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
@@ -15,37 +18,32 @@ namespace TarkovOverlay
 {
     public class OverlayWindow : Window
     {
+        private const int HOTKEY_TOGGLE_MAP = 9000;
         private const int HOTKEY_TOGGLE_PAUSE = 9001;
         private const int HOTKEY_DEBUG_SNAPSHOT = 9002;
         private const int HOTKEY_SCAN_MODDED_GUN = 9003;
 
-        // Cohesive Tier Palette:
-        //   >= 20,000 RUB/slot -> Vivid YELLOW highlight (PICK UP)
-        //   10,000 - 19,999    -> Cool CYAN (mid value, no yellow)
-        //   < 10,000           -> Muted SLATE GRAY (low value, no yellow)
-        private static readonly SolidColorBrush BgTooltipNormalBrush = BrushFromHex("#F00B0E14");
-        private static readonly SolidColorBrush BgTooltipYellowBrush = BrushFromHex("#F4161409");
-        private static readonly SolidColorBrush BgWinYellowBrush = BrushFromHex("#34FACC15");
-        private static readonly SolidColorBrush BgWinCyanBrush = BrushFromHex("#2438BDF8");
-        private static readonly SolidColorBrush BgWinMutedBrush = BrushFromHex("#2264748B");
-        private static readonly SolidColorBrush BgLoseRowBrush = BrushFromHex("#FF12161E");
+        // Style #2: Apple Dynamic Island Capsule Palette
+        private static readonly SolidColorBrush BgIslandBrush = BrushFromHex("#F8000000");
+        private static readonly SolidColorBrush DividerBrush = BrushFromHex("#24FFFFFF");
+        private static readonly SolidColorBrush BorderYellowBrush = BrushFromHex("#CCFFD60A");
+        private static readonly SolidColorBrush BorderCyanBrush = BrushFromHex("#4564D2FF");
+        private static readonly SolidColorBrush BorderMutedBrush = BrushFromHex("#30FFFFFF");
 
-        private static readonly SolidColorBrush BorderYellowBrush = BrushFromHex("#FFFACC15");
-        private static readonly SolidColorBrush BorderCyanBrush = BrushFromHex("#9038BDF8");
-        private static readonly SolidColorBrush BorderMutedBrush = BrushFromHex("#65475569");
-        private static readonly SolidColorBrush BorderDebugBrush = BrushFromHex("#B538BDF8");
+        private static readonly SolidColorBrush AppleYellowBrush = BrushFromHex("#FFFFD60A");
+        private static readonly SolidColorBrush AppleYellowSoftBrush = BrushFromHex("#FFC9B458");
+        private static readonly SolidColorBrush AppleCyanBrush = BrushFromHex("#FF64D2FF");
+        private static readonly SolidColorBrush AppleSlateBrush = BrushFromHex("#FFD1D1D6");
+        private static readonly SolidColorBrush AppleRedBrush = BrushFromHex("#FFFF453A");
 
-        private static readonly SolidColorBrush AccentYellowBrush = BrushFromHex("#FFFACC15");
-        private static readonly SolidColorBrush AccentCyanBrush = BrushFromHex("#FF38BDF8");
-        private static readonly SolidColorBrush AccentSlateBrush = BrushFromHex("#FFCBD5E1");
-        private static readonly SolidColorBrush AccentRedBrush = BrushFromHex("#FFEF4444");
-
-        private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFF8FAFC");
-        private static readonly SolidColorBrush TextSecondaryBrush = BrushFromHex("#FF94A3B8");
-        private static readonly SolidColorBrush TextMutedBrush = BrushFromHex("#FF64748B");
+        private static readonly SolidColorBrush TextPrimaryBrush = BrushFromHex("#FFFFFFFF");
+        private static readonly SolidColorBrush TextSecondaryBrush = BrushFromHex("#FFAEAEB2");
+        private static readonly SolidColorBrush TextMutedBrush = BrushFromHex("#FF8E8E93");
 
         private readonly OverlayState _state;
         private readonly HoverOcrScanner _scanner;
+        private readonly ScreenshotWatcher _screenshotWatcher;
+        private readonly MapWindow _mapWindow;
 
         private HwndSource _hwndSource;
         private IntPtr _hwnd;
@@ -66,33 +64,37 @@ namespace TarkovOverlay
         private int _matchedCursorX;
         private int _matchedCursorY;
         private DateTime _previewEndUtc = DateTime.MinValue;
+        private bool _wasVisible;
 
-        // UI Elements
-        private Border _cardBorder;
+        // Dynamic Island UI Elements
+        private Border _islandBorder;
+        private DropShadowEffect _islandShadow;
+        private Ellipse _statusDot;
         private TextBlock _itemNameText;
-        private Border _tierPillBorder;
-        private TextBlock _tierPillText;
-        private Border _modePillBorder;
-        private TextBlock _modePillText;
-
-        private Border _fleaRowBorder;
-        private TextBlock _fleaLabelText;
-        private TextBlock _fleaPriceText;
-        private TextBlock _fleaAltCurrencyText;
-
-        private Border _traderRowBorder;
-        private TextBlock _traderLabelText;
-        private TextBlock _traderPriceText;
-
-        private TextBlock _metaText;
-        private TextBlock _gunHintText;
+        private TextBlock _primaryPriceText;
+        private TextBlock _primarySubLeftText;
+        private TextBlock _primarySubRightText;
+        private Rectangle _dividerLine;
+        private DockPanel _secondaryRow;
+        private TextBlock _secondaryLeftText;
+        private TextBlock _secondaryRightText;
+        private TextBlock _extraHintText;
 
         public OverlayWindow()
         {
             _state = StateStore.Load();
             _scanner = new HoverOcrScanner();
+            _mapWindow = new MapWindow(_state);
 
-            Title = "EFT Flea & Trader Cursor Overlay";
+            _screenshotWatcher = new ScreenshotWatcher();
+            _screenshotWatcher.AutoDeleteAfterRead = _state.AutoDeleteScreenshots;
+            _screenshotWatcher.LocationDetected += OnScreenshotLocationDetected;
+            _mapWindow.AutoDeleteChanged += delegate(bool enabled)
+            {
+                _screenshotWatcher.AutoDeleteAfterRead = enabled;
+            };
+
+            Title = "EFT Dynamic Island Overlay";
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -108,7 +110,7 @@ namespace TarkovOverlay
             Left = -2000;
             Top = -2000;
 
-            BuildTooltipUi();
+            BuildDynamicIslandUi();
             InitTrayIcon();
             InitTimers();
 
@@ -134,7 +136,6 @@ namespace TarkovOverlay
                 _hwndSource.AddHook(WndProc);
             }
 
-            // Always click-through, non-activating, hidden from Alt+Tab
             int exStyle = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE);
             int overlayStyle = exStyle
                 | NativeMethods.WS_EX_TRANSPARENT
@@ -143,15 +144,13 @@ namespace TarkovOverlay
                 | NativeMethods.WS_EX_LAYERED;
             NativeMethods.SetWindowLong(_hwnd, NativeMethods.GWL_EXSTYLE, overlayStyle);
 
-            // Exclude our own overlay from Windows desktop capture so OCR never reads our own text
             try
             {
                 NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
             }
-            catch
-            {
-            }
+            catch { }
 
+            NativeMethods.RegisterHotKey(_hwnd, HOTKEY_TOGGLE_MAP, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F7);
             NativeMethods.RegisterHotKey(_hwnd, HOTKEY_TOGGLE_PAUSE, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F8);
             NativeMethods.RegisterHotKey(_hwnd, HOTKEY_DEBUG_SNAPSHOT, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F9);
             NativeMethods.RegisterHotKey(_hwnd, HOTKEY_SCAN_MODDED_GUN, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_F10);
@@ -164,7 +163,17 @@ namespace TarkovOverlay
                 HideTooltip();
             }
             LoadCatalogAsync(false);
+            LoadMapsAsync();
+            _screenshotWatcher.Start();
             StartHoverScannerLoop();
+        }
+
+        private void OnScreenshotLocationDetected(ScreenshotLocation loc)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                _mapWindow.ApplyScreenshotLocation(loc, true);
+            }));
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -172,7 +181,12 @@ namespace TarkovOverlay
             if (msg == NativeMethods.WM_HOTKEY)
             {
                 int id = wParam.ToInt32();
-                if (id == HOTKEY_TOGGLE_PAUSE)
+                if (id == HOTKEY_TOGGLE_MAP)
+                {
+                    _mapWindow.ToggleVisible();
+                    handled = true;
+                }
+                else if (id == HOTKEY_TOGGLE_PAUSE)
                 {
                     TogglePause();
                     handled = true;
@@ -196,10 +210,12 @@ namespace TarkovOverlay
             if (_scanCts != null) _scanCts.Cancel();
             if (_cursorFollowTimer != null) _cursorFollowTimer.Stop();
             if (_autoRefreshTimer != null) _autoRefreshTimer.Stop();
+            if (_screenshotWatcher != null) _screenshotWatcher.Dispose();
             StateStore.Save(_state);
 
             if (_hwnd != IntPtr.Zero)
             {
+                NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_TOGGLE_MAP);
                 NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_TOGGLE_PAUSE);
                 NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_DEBUG_SNAPSHOT);
                 NativeMethods.UnregisterHotKey(_hwnd, HOTKEY_SCAN_MODDED_GUN);
@@ -209,196 +225,186 @@ namespace TarkovOverlay
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
             }
-            if (_scanner != null)
+            if (_scanner != null) _scanner.Dispose();
+            if (_mapWindow != null)
             {
-                _scanner.Dispose();
+                _mapWindow.Hide();
+            }
+            if (Application.Current != null)
+            {
+                Application.Current.Shutdown();
             }
         }
 
-        // ==================== TOOLTIP UI ====================
+        // ==================== DYNAMIC ISLAND CAPSULE UI (STYLE #2) ====================
 
-        private void BuildTooltipUi()
+        private void BuildDynamicIslandUi()
         {
-            _cardBorder = new Border
+            _islandShadow = new DropShadowEffect
             {
-                Background = BgTooltipNormalBrush,
+                BlurRadius = 20,
+                ShadowDepth = 4,
+                Direction = 270,
+                Color = Colors.Black,
+                Opacity = 0.65
+            };
+
+            _islandBorder = new Border
+            {
+                Background = BgIslandBrush,
                 BorderBrush = BorderYellowBrush,
-                BorderThickness = new Thickness(1.5),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(9, 7, 9, 7),
-                MinWidth = 256,
-                MaxWidth = 340
+                BorderThickness = new Thickness(1.25),
+                CornerRadius = new CornerRadius(22),
+                Padding = new Thickness(16, 11, 16, 11),
+                Margin = new Thickness(14),
+                MinWidth = 266,
+                MaxWidth = 345,
+                Effect = _islandShadow
             };
 
             StackPanel stack = new StackPanel();
 
-            // Header row: Item Name + Optional Yellow 20K+ Pill + Mode Pill (PVP / PVE)
-            DockPanel headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            // Row 1: Glowing dot + Item Name (left) | BIG BOLD Price (right)
+            DockPanel row1 = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
 
-            StackPanel badges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-            DockPanel.SetDock(badges, Dock.Right);
-
-            _tierPillText = new TextBlock
+            _primaryPriceText = new TextBlock
             {
-                Text = "20K+/SLOT",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 8.5,
+                Text = "115,000 ₽",
+                FontSize = 16.5,
                 FontWeight = FontWeights.Bold,
-                Foreground = Brushes.Black
-            };
-            _tierPillBorder = new Border
-            {
-                Background = AccentYellowBrush,
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(4, 1, 4, 1),
-                Margin = new Thickness(0, 0, 4, 0),
+                Foreground = AppleYellowBrush,
                 VerticalAlignment = VerticalAlignment.Center,
-                Visibility = Visibility.Collapsed,
-                Child = _tierPillText
+                Margin = new Thickness(12, 0, 0, 0)
             };
-            badges.Children.Add(_tierPillBorder);
+            DockPanel.SetDock(_primaryPriceText, Dock.Right);
+            row1.Children.Add(_primaryPriceText);
 
-            _modePillText = new TextBlock
+            DockPanel leftTitle = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            _statusDot = new Ellipse
             {
-                Text = "PVP",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 8.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = TextSecondaryBrush
-            };
-            _modePillBorder = new Border
-            {
-                BorderBrush = BorderMutedBrush,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(4, 1, 4, 1),
+                Width = 8,
+                Height = 8,
+                Fill = AppleYellowBrush,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = _modePillText
+                Margin = new Thickness(0, 1, 8, 0)
             };
-            badges.Children.Add(_modePillBorder);
-            headerRow.Children.Add(badges);
+            DockPanel.SetDock(_statusDot, Dock.Left);
+            leftTitle.Children.Add(_statusDot);
 
             _itemNameText = new TextBlock
             {
-                Text = "LEDX Skin Transilluminator",
-                FontSize = 11.5,
+                Text = "Water filter",
+                FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextPrimaryBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            headerRow.Children.Add(_itemNameText);
-            stack.Children.Add(headerRow);
+            leftTitle.Children.Add(_itemNameText);
+            row1.Children.Add(leftTitle);
+            stack.Children.Add(row1);
 
-            // Row 1: FLEA LOWEST CURRENT OFFER (+ live $ / € conversions)
-            _fleaRowBorder = new Border
+            // Row 2: Venue & per-slot summary (left) | Live $ / € conversion (right)
+            DockPanel row2 = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+
+            _primarySubRightText = new TextBlock
             {
-                Background = BgWinYellowBrush,
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(7, 4, 7, 4),
-                Margin = new Thickness(0, 0, 0, 3)
-            };
-            StackPanel fleaStack = new StackPanel();
-            DockPanel fleaDock = new DockPanel();
-            _fleaPriceText = new TextBlock
-            {
-                Text = "500,000 ₽",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 14,
-                FontWeight = FontWeights.Bold,
-                Foreground = AccentYellowBrush,
+                Text = "~$685 · ~€622",
+                FontSize = 10,
+                Foreground = AppleYellowSoftBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(10, 0, 0, 0)
             };
-            DockPanel.SetDock(_fleaPriceText, Dock.Right);
-            fleaDock.Children.Add(_fleaPriceText);
+            DockPanel.SetDock(_primarySubRightText, Dock.Right);
+            row2.Children.Add(_primarySubRightText);
 
-            _fleaLabelText = new TextBlock
+            _primarySubLeftText = new TextBlock
             {
-                Text = "★ FLEA LOWEST",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 10,
-                FontWeight = FontWeights.Bold,
-                Foreground = AccentYellowBrush,
+                Text = "Flea · 58k/slot (1×2)",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = AppleYellowBrush,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            fleaDock.Children.Add(_fleaLabelText);
-            fleaStack.Children.Add(fleaDock);
+            row2.Children.Add(_primarySubLeftText);
+            stack.Children.Add(row2);
 
-            _fleaAltCurrencyText = new TextBlock
+            // Subtle Apple Hairline Divider
+            _dividerLine = new Rectangle
             {
-                Text = "~$2,976  ·  ~€2,703",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 9.5,
-                Foreground = TextSecondaryBrush,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 1, 0, 0)
+                Height = 1,
+                Fill = DividerBrush,
+                Margin = new Thickness(0, 0, 0, 7)
             };
-            fleaStack.Children.Add(_fleaAltCurrencyText);
+            stack.Children.Add(_dividerLine);
 
-            _fleaRowBorder.Child = fleaStack;
-            stack.Children.Add(_fleaRowBorder);
-
-            // Row 2: HIGHEST OF ALL 9 TRADERS
-            _traderRowBorder = new Border
+            // Row 3: Secondary comparison (Best Trader vs Flea)
+            _secondaryRow = new DockPanel();
+            _secondaryRightText = new TextBlock
             {
-                Background = BgLoseRowBrush,
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(7, 4, 7, 4),
-                Margin = new Thickness(0, 0, 0, 4)
-            };
-            DockPanel traderDock = new DockPanel();
-            _traderPriceText = new TextBlock
-            {
-                Text = "494,700 ₽",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 13,
+                Text = "32,000 ₽",
+                FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TextSecondaryBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(10, 0, 0, 0)
             };
-            DockPanel.SetDock(_traderPriceText, Dock.Right);
-            traderDock.Children.Add(_traderPriceText);
+            DockPanel.SetDock(_secondaryRightText, Dock.Right);
+            _secondaryRow.Children.Add(_secondaryRightText);
 
-            _traderLabelText = new TextBlock
+            _secondaryLeftText = new TextBlock
             {
-                Text = "  THERAPIST",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = TextSecondaryBrush,
-                VerticalAlignment = VerticalAlignment.Center
+                Text = "Best Trader · Therapist",
+                FontSize = 10.5,
+                Foreground = TextMutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
-            traderDock.Children.Add(_traderLabelText);
-            _traderRowBorder.Child = traderDock;
-            stack.Children.Add(_traderRowBorder);
+            _secondaryRow.Children.Add(_secondaryLeftText);
+            stack.Children.Add(_secondaryRow);
 
-            // Footer telemetry: per-slot, offer count, scan freshness
-            _metaText = new TextBlock
-            {
-                Text = "1x1 · 500k ₽/slot · 58 offers · 2m ago",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 9,
-                Foreground = TextMutedBrush
-            };
-            stack.Children.Add(_metaText);
-
-            // Optional gun inspect hint / detected mods breakdown line
-            _gunHintText = new TextBlock
+            // Optional Row 4: Gun inspect hint or detected custom mods list
+            _extraHintText = new TextBlock
             {
                 Text = "",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 8.5,
-                Foreground = TextSecondaryBrush,
+                FontSize = 9.5,
+                Foreground = TextMutedBrush,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 3, 0, 0),
+                Margin = new Thickness(0, 5, 0, 0),
                 Visibility = Visibility.Collapsed
             };
-            stack.Children.Add(_gunHintText);
+            stack.Children.Add(_extraHintText);
 
-            _cardBorder.Child = stack;
-            Content = _cardBorder;
+            _islandBorder.Child = stack;
+            Content = _islandBorder;
+        }
+
+        private void ApplyTierChrome(bool isYellowLoot, bool isMidLoot)
+        {
+            if (isYellowLoot)
+            {
+                _islandBorder.BorderBrush = BorderYellowBrush;
+                _islandBorder.BorderThickness = new Thickness(1.25);
+                _islandShadow.Color = (Color)ColorConverter.ConvertFromString("#FFFFD60A");
+                _islandShadow.Opacity = 0.26;
+                _statusDot.Fill = AppleYellowBrush;
+            }
+            else if (isMidLoot)
+            {
+                _islandBorder.BorderBrush = BorderCyanBrush;
+                _islandBorder.BorderThickness = new Thickness(1.0);
+                _islandShadow.Color = Colors.Black;
+                _islandShadow.Opacity = 0.65;
+                _statusDot.Fill = AppleCyanBrush;
+            }
+            else
+            {
+                _islandBorder.BorderBrush = BorderMutedBrush;
+                _islandBorder.BorderThickness = new Thickness(1.0);
+                _islandShadow.Color = Colors.Black;
+                _islandShadow.Opacity = 0.65;
+                _statusDot.Fill = TextMutedBrush;
+            }
         }
 
         public void DisplayItemTooltip(FleaItemResult item, int cursorX, int cursorY)
@@ -413,168 +419,187 @@ namespace TarkovOverlay
             _matchedCursorX = cursorX;
             _matchedCursorY = cursorY;
 
-            // Determine loot value tier from per-slot average (default threshold: 20,000 RUB/slot)
             int threshold = _state.HighlightPerSlotThreshold > 0 ? _state.HighlightPerSlotThreshold : 20000;
             bool isYellowLoot = item.BestPricePerSlot >= threshold;
             bool isMidLoot = !isYellowLoot && item.BestPricePerSlot >= (threshold / 2);
 
-            SolidColorBrush tierAccent = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : AccentSlateBrush);
-            SolidColorBrush tierWinBg = isYellowLoot ? BgWinYellowBrush : (isMidLoot ? BgWinCyanBrush : BgWinMutedBrush);
-            SolidColorBrush tierBorder = isYellowLoot ? BorderYellowBrush : (isMidLoot ? BorderCyanBrush : BorderMutedBrush);
+            SolidColorBrush tierAccent = isYellowLoot ? AppleYellowBrush : (isMidLoot ? AppleCyanBrush : AppleSlateBrush);
+            SolidColorBrush altConvBrush = isYellowLoot ? AppleYellowSoftBrush : TextMutedBrush;
 
-            _cardBorder.Background = isYellowLoot ? BgTooltipYellowBrush : BgTooltipNormalBrush;
-            _cardBorder.BorderBrush = tierBorder;
-            _cardBorder.BorderThickness = isYellowLoot ? new Thickness(1.5) : new Thickness(1.0);
-
-            // Yellow pickup badge shown ONLY for >= 20k/slot items
-            if (isYellowLoot)
-            {
-                _tierPillText.Text = string.Format("{0}K+/SLOT", threshold / 1000);
-                _tierPillBorder.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                _tierPillBorder.Visibility = Visibility.Collapsed;
-            }
-
-            bool isPve = (_state.GameMode == "pve");
-            _modePillText.Text = isPve ? "PVE" : "PVP";
-            _modePillText.Foreground = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : TextMutedBrush);
-            _modePillBorder.BorderBrush = isYellowLoot ? BorderYellowBrush : (isMidLoot ? BorderCyanBrush : BorderMutedBrush);
+            ApplyTierChrome(isYellowLoot, isMidLoot);
 
             _itemNameText.Text = item.Name;
-            _itemNameText.Foreground = isYellowLoot ? TextPrimaryBrush : (isMidLoot ? TextPrimaryBrush : AccentSlateBrush);
+            _itemNameText.Foreground = isYellowLoot || isMidLoot ? TextPrimaryBrush : AppleSlateBrush;
 
             bool traderWins = item.TraderBeatsFlea;
-            bool fleaWins = item.HasFleaPrice && !traderWins;
+            string modeTag = _state.GameMode == "pve" ? "PvE" : "PvP";
+            double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
+            double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
 
-            // 1. Flea Market row (most recent lowest offer + live $ / € conversions, or NOT ON FLEA)
-            if (item.HasFleaPrice)
+            if (!traderWins && item.HasFleaPrice)
             {
-                string fleaTag = item.IsLiveFleaOffer ? "FLEA LOWEST" : "FLEA 24H LOW";
-                _fleaPriceText.Text = FormatRub(item.FleaSellPrice);
+                // FLEA WINS (primary top section = Flea Lowest)
+                _primaryPriceText.Text = FormatRub(item.FleaSellPrice);
+                _primaryPriceText.Foreground = tierAccent;
 
-                double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
-                double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
-                _fleaAltCurrencyText.Text = string.Format(
-                    "~${0}  ·  ~€{1}",
+                string fleaLabel = item.IsLiveFleaOffer ? "Flea" : "Flea 24h";
+                _primarySubLeftText.Text = string.Format("{0} · {1}/slot ({2}×{3}) · {4}",
+                    fleaLabel, FormatCompactRub(item.BestPricePerSlot), item.Width, item.Height, modeTag);
+                _primarySubLeftText.Foreground = tierAccent;
+
+                _primarySubRightText.Text = string.Format("~${0} · ~€{1}",
                     FormatConvertedCurrency(item.FleaSellPrice / usdRate),
                     FormatConvertedCurrency(item.FleaSellPrice / eurRate));
-                _fleaAltCurrencyText.Foreground = isYellowLoot && fleaWins ? BrushFromHex("#FFFEF08A") : TextSecondaryBrush;
-                _fleaAltCurrencyText.Visibility = Visibility.Visible;
+                _primarySubRightText.Foreground = altConvBrush;
+                _primarySubRightText.Visibility = Visibility.Visible;
 
-                if (fleaWins)
+                // Secondary bottom row = Best of all 9 Traders
+                _dividerLine.Visibility = Visibility.Visible;
+                _secondaryRow.Visibility = Visibility.Visible;
+                if (item.HasTraderPrice)
                 {
-                    _fleaRowBorder.Background = tierWinBg;
-                    _fleaLabelText.Text = "★ " + fleaTag;
-                    _fleaLabelText.Foreground = tierAccent;
-                    _fleaPriceText.Foreground = tierAccent;
-                    _fleaPriceText.FontSize = 14;
-                    _fleaPriceText.FontWeight = FontWeights.Bold;
+                    _secondaryLeftText.Text = "Best Trader · " + item.EffectiveBestTraderName;
+                    _secondaryLeftText.Foreground = TextMutedBrush;
+                    _secondaryRightText.Text = FormatTraderPriceString(item);
+                    _secondaryRightText.Foreground = TextSecondaryBrush;
                 }
                 else
                 {
-                    _fleaRowBorder.Background = BgLoseRowBrush;
-                    _fleaLabelText.Text = "  " + fleaTag;
-                    _fleaLabelText.Foreground = TextSecondaryBrush;
-                    _fleaPriceText.Foreground = TextSecondaryBrush;
-                    _fleaPriceText.FontSize = 12.5;
-                    _fleaPriceText.FontWeight = FontWeights.SemiBold;
+                    _secondaryLeftText.Text = "Best Trader";
+                    _secondaryLeftText.Foreground = TextMutedBrush;
+                    _secondaryRightText.Text = "None";
+                    _secondaryRightText.Foreground = TextMutedBrush;
                 }
             }
             else
             {
-                _fleaRowBorder.Background = BgLoseRowBrush;
-                _fleaLabelText.Text = "  FLEA MARKET";
-                _fleaLabelText.Foreground = TextMutedBrush;
-                _fleaPriceText.Text = item.IsFleaBanned ? "NOT ON FLEA" : "NO OFFERS";
-                _fleaPriceText.Foreground = item.IsFleaBanned ? AccentRedBrush : TextMutedBrush;
-                _fleaPriceText.FontSize = 11;
-                _fleaPriceText.FontWeight = FontWeights.Bold;
-                _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
-            }
+                // TRADER WINS (or Trader-Only item — primary top section = Best Trader)
+                _primaryPriceText.Text = FormatTraderPriceString(item);
+                _primaryPriceText.Foreground = tierAccent;
 
-            // 2. Highest Trader row (best offer across all 9 traders; for guns includes default build Mechanic total)
-            if (item.HasTraderPrice)
-            {
-                _traderRowBorder.Visibility = Visibility.Visible;
-                string traderUpper = item.EffectiveBestTraderName.ToUpperInvariant();
-                bool usingGunBuild = item.IsGun && item.MechanicDefaultBuildPriceRub > 0 && item.MechanicDefaultBuildPriceRub >= item.BestTraderPriceRub;
-                string priceStr = FormatRub(item.EffectiveBestTraderPriceRub);
-                if (!usingGunBuild)
+                _primarySubLeftText.Text = string.Format("{0} · {1}/slot ({2}×{3}) · {4}",
+                    item.EffectiveBestTraderName, FormatCompactRub(item.BestPricePerSlot), item.Width, item.Height, modeTag);
+                _primarySubLeftText.Foreground = tierAccent;
+
+                _primarySubRightText.Text = "";
+                _primarySubRightText.Visibility = Visibility.Collapsed;
+
+                // Secondary bottom row = Flea Lowest (with live $ / €) or Not on Flea
+                _dividerLine.Visibility = Visibility.Visible;
+                _secondaryRow.Visibility = Visibility.Visible;
+                if (item.HasFleaPrice)
                 {
-                    if (item.BestTraderCurrency == "USD" && item.BestTraderNativePrice > 0)
-                    {
-                        priceStr = string.Format("{0} (${1:N0})", priceStr, item.BestTraderNativePrice);
-                    }
-                    else if (item.BestTraderCurrency == "EUR" && item.BestTraderNativePrice > 0)
-                    {
-                        priceStr = string.Format("{0} (€{1:N0})", priceStr, item.BestTraderNativePrice);
-                    }
-                }
-
-                _traderPriceText.Text = priceStr;
-
-                if (traderWins)
-                {
-                    _traderRowBorder.Background = tierWinBg;
-                    _traderLabelText.Text = "★ " + traderUpper;
-                    _traderLabelText.Foreground = tierAccent;
-                    _traderLabelText.FontWeight = FontWeights.Bold;
-                    _traderPriceText.Foreground = tierAccent;
-                    _traderPriceText.FontSize = 14;
-                    _traderPriceText.FontWeight = FontWeights.Bold;
+                    _secondaryLeftText.Text = string.Format("Flea Lowest (~${0} · ~€{1})",
+                        FormatConvertedCurrency(item.FleaSellPrice / usdRate),
+                        FormatConvertedCurrency(item.FleaSellPrice / eurRate));
+                    _secondaryLeftText.Foreground = TextMutedBrush;
+                    _secondaryRightText.Text = FormatRub(item.FleaSellPrice);
+                    _secondaryRightText.Foreground = TextSecondaryBrush;
                 }
                 else
                 {
-                    _traderRowBorder.Background = BgLoseRowBrush;
-                    _traderLabelText.Text = "  " + traderUpper;
-                    _traderLabelText.Foreground = TextSecondaryBrush;
-                    _traderLabelText.FontWeight = FontWeights.SemiBold;
-                    _traderPriceText.Foreground = TextSecondaryBrush;
-                    _traderPriceText.FontSize = 12.5;
-                    _traderPriceText.FontWeight = FontWeights.SemiBold;
+                    _secondaryLeftText.Text = "Flea Market";
+                    _secondaryLeftText.Foreground = TextMutedBrush;
+                    _secondaryRightText.Text = item.IsFleaBanned ? "Not on Flea" : "No offers";
+                    _secondaryRightText.Foreground = item.IsFleaBanned ? AppleRedBrush : TextMutedBrush;
                 }
             }
-            else
-            {
-                _traderRowBorder.Visibility = Visibility.Visible;
-                _traderRowBorder.Background = BgLoseRowBrush;
-                _traderLabelText.Text = "  NO TRADER BUY";
-                _traderLabelText.Foreground = TextMutedBrush;
-                _traderPriceText.Text = "-";
-                _traderPriceText.Foreground = TextMutedBrush;
-            }
-
-            // 3. Bottom telemetry
-            string ageStr = FormatScanAge(item.LastScanUtc);
-            string offersPart = item.HasFleaPrice
-                ? (item.LastOfferCount > 0 ? string.Format("{0} offers", item.LastOfferCount) : "flea")
-                : "trader only";
-            _metaText.Text = string.Format(
-                "{0}x{1} · {2}/slot · {3}{4}",
-                item.Width,
-                item.Height,
-                FormatCompactRub(item.BestPricePerSlot),
-                offersPart,
-                string.IsNullOrEmpty(ageStr) ? "" : (" · " + ageStr));
-            _metaText.Foreground = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : TextMutedBrush);
 
             if (item.IsGun && !item.IsPreset)
             {
-                _gunHintText.Text = "100% stock build · Inspect gun + F10 for custom mods";
-                _gunHintText.Foreground = TextSecondaryBrush;
-                _gunHintText.Visibility = Visibility.Visible;
+                _extraHintText.Text = "100% stock build · Inspect gun + F10 for custom mods";
+                _extraHintText.Visibility = Visibility.Visible;
             }
             else
             {
-                _gunHintText.Visibility = Visibility.Collapsed;
+                _extraHintText.Visibility = Visibility.Collapsed;
             }
 
-            Opacity = _state.Opacity;
+            ShowAnimatedNearCursor(cursorX, cursorY);
+        }
+
+        public void DisplayModdedGunMechanicCard(ModdedGunMechanicResult gunRes, int cursorX, int cursorY)
+        {
+            if (gunRes == null)
+            {
+                HideTooltip();
+                return;
+            }
+
+            int slots = gunRes.BaseGun != null ? Math.Max(4, gunRes.BaseGun.Slots) : Math.Max(1, gunRes.DetectedMods.Count);
+            int perSlot = gunRes.TotalMechanicRub / slots;
+            int threshold = _state.HighlightPerSlotThreshold > 0 ? _state.HighlightPerSlotThreshold : 20000;
+            bool isYellowLoot = perSlot >= threshold;
+            bool isMidLoot = !isYellowLoot && perSlot >= (threshold / 2);
+
+            SolidColorBrush tierAccent = isYellowLoot ? AppleYellowBrush : (isMidLoot ? AppleCyanBrush : AppleSlateBrush);
+            ApplyTierChrome(isYellowLoot, isMidLoot);
+
+            _itemNameText.Text = gunRes.BaseGun != null ? gunRes.BaseGun.Name : "Modded Weapon";
+            _itemNameText.Foreground = TextPrimaryBrush;
+
+            _primaryPriceText.Text = FormatRub(gunRes.TotalMechanicRub);
+            _primaryPriceText.Foreground = tierAccent;
+
+            _primarySubLeftText.Text = string.Format("Mechanic Total · {0}/slot ({1} slots)", FormatCompactRub(perSlot), slots);
+            _primarySubLeftText.Foreground = tierAccent;
+
+            double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
+            double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
+            _primarySubRightText.Text = string.Format("~${0} · ~€{1}",
+                FormatConvertedCurrency(gunRes.TotalMechanicRub / usdRate),
+                FormatConvertedCurrency(gunRes.TotalMechanicRub / eurRate));
+            _primarySubRightText.Foreground = isYellowLoot ? AppleYellowSoftBrush : TextMutedBrush;
+            _primarySubRightText.Visibility = Visibility.Visible;
+
+            _dividerLine.Visibility = Visibility.Visible;
+            _secondaryRow.Visibility = Visibility.Visible;
+            _secondaryLeftText.Text = string.Format("Base + {0} mods", gunRes.DetectedMods.Count);
+            _secondaryLeftText.Foreground = TextMutedBrush;
+            _secondaryRightText.Text = string.Format("{0} + {1}", FormatCompactRub(gunRes.BaseGunMechanicRub), FormatCompactRub(gunRes.ModsMechanicRub));
+            _secondaryRightText.Foreground = TextSecondaryBrush;
+
+            if (gunRes.DetectedMods.Count > 0)
+            {
+                List<string> topNames = new List<string>();
+                int limit = Math.Min(6, gunRes.DetectedMods.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    FleaItemResult mod = gunRes.DetectedMods[i];
+                    topNames.Add(!string.IsNullOrEmpty(mod.ShortName) ? mod.ShortName : mod.Name);
+                }
+                string suffix = gunRes.DetectedMods.Count > limit ? string.Format(" +{0} more", gunRes.DetectedMods.Count - limit) : "";
+                _extraHintText.Text = "Mods: " + string.Join(", ", topNames.ToArray()) + suffix;
+                _extraHintText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _extraHintText.Text = "No extra mods detected — ensure Inspect mod tiles are visible";
+                _extraHintText.Visibility = Visibility.Visible;
+            }
+
+            ShowAnimatedNearCursor(cursorX, cursorY);
+        }
+
+        private void ShowAnimatedNearCursor(int cursorX, int cursorY)
+        {
+            bool animateFade = !_wasVisible;
+            _wasVisible = true;
             Visibility = Visibility.Visible;
             UpdateLayout();
             PositionNearCursor(cursorX, cursorY);
+
+            if (animateFade)
+            {
+                DoubleAnimation fade = new DoubleAnimation(0.0, _state.Opacity, new Duration(TimeSpan.FromMilliseconds(110)));
+                fade.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+                BeginAnimation(Window.OpacityProperty, fade);
+            }
+            else
+            {
+                BeginAnimation(Window.OpacityProperty, null);
+                Opacity = _state.Opacity;
+            }
 
             if (_hwnd != IntPtr.Zero)
             {
@@ -589,14 +614,15 @@ namespace TarkovOverlay
         private void HideTooltip()
         {
             _currentItem = null;
+            _wasVisible = false;
+            BeginAnimation(Window.OpacityProperty, null);
             Opacity = 0;
             Visibility = Visibility.Hidden;
         }
 
         private void PositionNearCursor(int screenX, int screenY)
         {
-            double scaleX = 1.0;
-            double scaleY = 1.0;
+            double scaleX = 1.0, scaleY = 1.0;
             PresentationSource src = PresentationSource.FromVisual(this);
             if (src != null && src.CompositionTarget != null)
             {
@@ -614,38 +640,29 @@ namespace TarkovOverlay
             double scrRight = boundsPx.Right * scaleX;
             double scrBottom = boundsPx.Bottom * scaleY;
 
-            double w = ActualWidth > 10 ? ActualWidth : 265;
-            double h = ActualHeight > 10 ? ActualHeight : 96;
+            double w = ActualWidth > 10 ? ActualWidth : 295;
+            double h = ActualHeight > 10 ? ActualHeight : 110;
 
-            double targetX = dipX + 16;
-            double targetY = dipY - h - 14;
+            double targetX = dipX + 8;
+            double targetY = dipY - h - 4;
 
-            if (targetY < scrTop + 6)
-            {
-                targetY = dipY + 46;
-            }
-            if (targetX + w > scrRight - 6)
-            {
-                targetX = dipX - w - 16;
-            }
-            if (targetX < scrLeft + 6) targetX = scrLeft + 6;
-            if (targetY + h > scrBottom - 6) targetY = scrBottom - h - 6;
+            if (targetY < scrTop + 4) targetY = dipY + 38;
+            if (targetX + w > scrRight - 4) targetX = dipX - w - 8;
+            if (targetX < scrLeft + 4) targetX = scrLeft + 4;
+            if (targetY + h > scrBottom - 4) targetY = scrBottom - h - 4;
 
             Left = targetX;
             Top = targetY;
         }
 
-        // ==================== CURSOR TRACKING & HOVER OCR LOOP ====================
+        // ==================== LIVE HOVER REFRESH & TIMERS ====================
 
         private FleaItemResult FindItemById(List<FleaItemResult> items, string id)
         {
             if (items == null || string.IsNullOrEmpty(id)) return null;
             for (int i = 0; i < items.Count; i++)
             {
-                if (string.Equals(items[i].Id, id, StringComparison.OrdinalIgnoreCase))
-                {
-                    return items[i];
-                }
+                if (string.Equals(items[i].Id, id, StringComparison.OrdinalIgnoreCase)) return items[i];
             }
             return null;
         }
@@ -657,8 +674,6 @@ namespace TarkovOverlay
             {
                 try
                 {
-                    // Lightweight HTTP ETag check (304 Not Modified = 0 bytes / ~80ms when unchanged;
-                    // downloads fresh prices immediately whenever json.tarkov.dev publishes a newer scan)
                     CatalogRefreshResult refresh = await TarkovApiService.RefreshIfChangedAsync(mode, false, 3.0);
                     if (!refresh.Changed || refresh.Items == null || _state.GameMode != mode) return;
 
@@ -669,7 +684,7 @@ namespace TarkovOverlay
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
                         string label = mode == "pve" ? "PvE" : "PvP";
-                        UpdateTrayTooltip(string.Format("EFT Flea Overlay ({0}) - {1} items (live hover sync)", label, updatedMatcher.SellableItemCount));
+                        UpdateTrayTooltip(string.Format("EFT Overlay ({0}) - {1} items (live sync)", label, updatedMatcher.SellableItemCount));
                         if (updatedItem != null && !_isPaused && !_isPreviewActive && _currentItem != null &&
                             string.Equals(_currentItem.Id, updatedItem.Id, StringComparison.OrdinalIgnoreCase))
                         {
@@ -677,10 +692,7 @@ namespace TarkovOverlay
                         }
                     }));
                 }
-                catch
-                {
-                    // Keep showing cached prices silently if a background refresh hiccups
-                }
+                catch { }
             });
         }
 
@@ -699,10 +711,7 @@ namespace TarkovOverlay
                         return;
                     }
                     NativeMethods.POINT ptPrev;
-                    if (NativeMethods.GetCursorPos(out ptPrev))
-                    {
-                        PositionNearCursor(ptPrev.X, ptPrev.Y);
-                    }
+                    if (NativeMethods.GetCursorPos(out ptPrev)) PositionNearCursor(ptPrev.X, ptPrev.Y);
                     return;
                 }
 
@@ -724,16 +733,17 @@ namespace TarkovOverlay
                         HideTooltip();
                         return;
                     }
-
                     PositionNearCursor(pt.X, pt.Y);
                 }
             };
             _cursorFollowTimer.Start();
 
-            // Passive background fallback ETag check every 60s (primary refresh triggers instantly on every item hover)
             _autoRefreshTimer = new DispatcherTimer();
             _autoRefreshTimer.Interval = TimeSpan.FromMinutes(1);
-            _autoRefreshTimer.Tick += delegate { TriggerLiveHoverRefresh(_currentItem != null ? _currentItem.Id : null, _matchedCursorX, _matchedCursorY); };
+            _autoRefreshTimer.Tick += delegate
+            {
+                TriggerLiveHoverRefresh(_currentItem != null ? _currentItem.Id : null, _matchedCursorX, _matchedCursorY);
+            };
             _autoRefreshTimer.Start();
         }
 
@@ -763,10 +773,7 @@ namespace TarkovOverlay
 
                         if (!IsCursorVisible())
                         {
-                            if (_currentItem != null)
-                            {
-                                Dispatcher.BeginInvoke(new Action(HideTooltip));
-                            }
+                            if (_currentItem != null) Dispatcher.BeginInvoke(new Action(HideTooltip));
                             scannedSinceMove = false;
                             lastScanMatched = false;
                             Thread.Sleep(120);
@@ -801,17 +808,13 @@ namespace TarkovOverlay
 
                         if (scannedSinceMove)
                         {
-                            // Retry quickly (110ms) if first scan missed (Tarkov tooltip fade-in), slower (260ms) once matched
                             Thread.Sleep(lastScanMatched ? 260 : 110);
                             if (ct.IsCancellationRequested || _isPaused || _isPreviewActive || !IsCursorVisible()) continue;
 
                             NativeMethods.POINT ptCheck;
                             if (NativeMethods.GetCursorPos(out ptCheck))
                             {
-                                if (Math.Abs(ptCheck.X - lastScanX) > 5 || Math.Abs(ptCheck.Y - lastScanY) > 5)
-                                {
-                                    continue;
-                                }
+                                if (Math.Abs(ptCheck.X - lastScanX) > 5 || Math.Abs(ptCheck.Y - lastScanY) > 5) continue;
                             }
                         }
 
@@ -820,10 +823,7 @@ namespace TarkovOverlay
 
                         ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, null);
                         FleaItemResult matched = matcher.MatchFromSegments(scan.RawPassSegments);
-                        if (matched == null)
-                        {
-                            matched = matcher.MatchFromSegments(scan.ContrastPassSegments);
-                        }
+                        if (matched == null) matched = matcher.MatchFromSegments(scan.ContrastPassSegments);
                         scannedSinceMove = true;
 
                         if (matched != null && matched.IsSellableAnywhere)
@@ -836,18 +836,10 @@ namespace TarkovOverlay
                             int cy = pt.Y;
                             Dispatcher.BeginInvoke(new Action(delegate
                             {
-                                if (!_isPaused && !_isPreviewActive)
-                                {
-                                    DisplayItemTooltip(capturedItem, cx, cy);
-                                }
+                                if (!_isPaused && !_isPreviewActive) DisplayItemTooltip(capturedItem, cx, cy);
                             }));
 
-                            // Every time you hover/re-hover an item, check json.tarkov.dev via ETag immediately
-                            // and live-update the tooltip in place if newer prices are available!
-                            if (isNewHover)
-                            {
-                                TriggerLiveHoverRefresh(capturedItem.Id, cx, cy);
-                            }
+                            if (isNewHover) TriggerLiveHoverRefresh(capturedItem.Id, cx, cy);
                         }
                         else
                         {
@@ -874,20 +866,17 @@ namespace TarkovOverlay
         {
             NativeMethods.CURSORINFO ci = new NativeMethods.CURSORINFO();
             ci.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.CURSORINFO));
-            if (NativeMethods.GetCursorInfo(ref ci))
-            {
-                return (ci.flags & NativeMethods.CURSOR_SHOWING) != 0;
-            }
+            if (NativeMethods.GetCursorInfo(ref ci)) return (ci.flags & NativeMethods.CURSOR_SHOWING) != 0;
             return true;
         }
 
-        // ==================== CATALOG & TRAY ICON ====================
+        // ==================== CATALOG, MAPS & TRAY ICON ====================
 
         private async void LoadCatalogAsync(bool forceRefresh)
         {
             string mode = _state.GameMode;
             string label = mode == "pve" ? "PvE" : "PvP";
-            UpdateTrayTooltip("EFT Flea Overlay (" + label + ") - Syncing prices...");
+            UpdateTrayTooltip("EFT Overlay (" + label + ") - Syncing...");
 
             try
             {
@@ -895,31 +884,45 @@ namespace TarkovOverlay
                 ItemMatcher matcher = new ItemMatcher(catalog);
                 _matcher = matcher;
 
-                string readyText = string.Format("EFT Flea Overlay ({0}) - {1} items (live hover sync)", label, matcher.SellableItemCount);
-                UpdateTrayTooltip(readyText);
-
+                UpdateTrayTooltip(string.Format("EFT Overlay ({0}) - {1} items (live sync)", label, matcher.SellableItemCount));
                 if (!forceRefresh)
                 {
                     ShowTrayBalloon(
-                        "EFT Flea & Trader Overlay Ready (" + label + ")",
-                        string.Format("Loaded {0:N0} items. Live ETag sync runs on every hover so prices stay up to date instantly.", matcher.SellableItemCount));
+                        "EFT Dynamic Island Overlay Ready (" + label + ")",
+                        "Hover any item for live Flea/Trader prices · Press PrintScreen in-raid to pop up your Spawn & Extract Map on Monitor 2!");
                 }
             }
             catch (Exception ex)
             {
-                UpdateTrayTooltip("EFT Flea Overlay - Sync failed");
+                UpdateTrayTooltip("EFT Overlay - Sync failed");
                 ShowTrayBalloon("Price Sync Failed", ex.Message);
             }
+        }
+
+        private async void LoadMapsAsync()
+        {
+            try
+            {
+                List<TarkovMapData> maps = await MapDataService.LoadMapsAsync(_state.GameMode);
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _mapWindow.SetMaps(maps);
+                }));
+            }
+            catch { }
         }
 
         private void InitTrayIcon()
         {
             _trayIcon = new Forms.NotifyIcon();
-            _trayIcon.Text = "EFT Flea & Trader Cursor Overlay";
+            _trayIcon.Text = "EFT Dynamic Island Overlay";
             _trayIcon.Icon = CreateTacticalIcon();
             _trayIcon.Visible = true;
 
             Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+
+            menu.Items.Add("Show / Hide Spawn Map on Monitor 2 (F7)", null, delegate { Dispatcher.Invoke(new Action(_mapWindow.ToggleVisible)); });
+            menu.Items.Add(new Forms.ToolStripSeparator());
 
             _pvpMenuItem = new Forms.ToolStripMenuItem("Mode: PvP (Regular)");
             _pvpMenuItem.Checked = (_state.GameMode != "pve");
@@ -952,10 +955,7 @@ namespace TarkovOverlay
                     {
                         _state.HighlightPerSlotThreshold = capturedT;
                         StateStore.Save(_state);
-                        foreach (Forms.ToolStripMenuItem child in threshMenu.DropDownItems)
-                        {
-                            child.Checked = (child == ti);
-                        }
+                        foreach (Forms.ToolStripMenuItem child in threshMenu.DropDownItems) child.Checked = (child == ti);
                     }));
                 };
                 threshMenu.DropDownItems.Add(ti);
@@ -963,7 +963,7 @@ namespace TarkovOverlay
             menu.Items.Add(threshMenu);
 
             Forms.ToolStripMenuItem opMenu = new Forms.ToolStripMenuItem("Tooltip Opacity");
-            double[] ops = new double[] { 0.95, 0.85, 0.70 };
+            double[] ops = new double[] { 0.96, 0.85, 0.72 };
             foreach (double op in ops)
             {
                 double capturedOp = op;
@@ -981,12 +981,13 @@ namespace TarkovOverlay
             menu.Items.Add(opMenu);
 
             menu.Items.Add("Scan Modded Gun Inspect Window (F10)", null, delegate { Dispatcher.Invoke(new Action(RunModdedGunInspectScan)); });
-            menu.Items.Add("Preview Tooltip at Cursor (3s)", null, delegate { Dispatcher.Invoke(new Action(TriggerPreviewAtCursor)); });
+            menu.Items.Add("Preview Dynamic Island Tooltip (3s)", null, delegate { Dispatcher.Invoke(new Action(TriggerPreviewAtCursor)); });
             menu.Items.Add("Debug Snapshot at Cursor (F9)", null, delegate { Dispatcher.Invoke(new Action(RunDebugSnapshot)); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Exit Overlay", null, delegate { Dispatcher.Invoke(new Action(Close)); });
 
             _trayIcon.ContextMenuStrip = menu;
+            _trayIcon.DoubleClick += delegate { Dispatcher.Invoke(new Action(_mapWindow.ToggleVisible)); };
         }
 
         private void SwitchGameMode(string mode)
@@ -1007,12 +1008,12 @@ namespace TarkovOverlay
             {
                 HideTooltip();
                 _pauseMenuItem.Text = "Resume Hover Detection (F8)";
-                ShowTrayBalloon("EFT Flea Overlay Paused", "Hover price detection paused. Press F8 to resume.");
+                ShowTrayBalloon("EFT Overlay Paused", "Hover price detection paused. Press F8 to resume.");
             }
             else
             {
                 _pauseMenuItem.Text = "Pause Hover Detection (F8)";
-                ShowTrayBalloon("EFT Flea Overlay Active", "Hover over any Flea-sellable item to compare Flea vs Trader.");
+                ShowTrayBalloon("EFT Overlay Active", "Hover over any item to compare Flea vs Trader.");
             }
         }
 
@@ -1020,19 +1021,19 @@ namespace TarkovOverlay
         {
             FleaItemResult demo = new FleaItemResult
             {
-                Name = "LEDX Skin Transilluminator",
-                ShortName = "LEDX",
-                LastLowPrice = 500000,
-                Low24hPrice = 485555,
-                Avg24hPrice = 567684,
-                LastOfferCount = 58,
-                LastScanUtc = DateTime.UtcNow.AddMinutes(-3),
-                BestTraderPriceRub = 494700,
-                BestTraderNativePrice = 494700,
+                Name = "Water filter",
+                ShortName = "Filter",
+                LastLowPrice = 115000,
+                Low24hPrice = 104000,
+                Avg24hPrice = 118500,
+                LastOfferCount = 42,
+                LastScanUtc = DateTime.UtcNow.AddMinutes(-2),
+                BestTraderPriceRub = 32000,
+                BestTraderNativePrice = 32000,
                 BestTraderCurrency = "RUB",
                 BestTraderName = "Therapist",
                 Width = 1,
-                Height = 1
+                Height = 2
             };
 
             NativeMethods.POINT pt;
@@ -1040,114 +1041,6 @@ namespace TarkovOverlay
             _isPreviewActive = true;
             _previewEndUtc = DateTime.UtcNow.AddSeconds(3);
             DisplayItemTooltip(demo, pt.X, pt.Y);
-        }
-
-        public void DisplayModdedGunMechanicCard(ModdedGunMechanicResult gunRes, int cursorX, int cursorY)
-        {
-            if (gunRes == null)
-            {
-                HideTooltip();
-                return;
-            }
-
-            int slots = gunRes.BaseGun != null ? Math.Max(4, gunRes.BaseGun.Slots) : Math.Max(1, gunRes.DetectedMods.Count);
-            int perSlot = gunRes.TotalMechanicRub / slots;
-            int threshold = _state.HighlightPerSlotThreshold > 0 ? _state.HighlightPerSlotThreshold : 20000;
-            bool isYellowLoot = perSlot >= threshold;
-            bool isMidLoot = !isYellowLoot && perSlot >= (threshold / 2);
-
-            SolidColorBrush tierAccent = isYellowLoot ? AccentYellowBrush : (isMidLoot ? AccentCyanBrush : AccentSlateBrush);
-            SolidColorBrush tierWinBg = isYellowLoot ? BgWinYellowBrush : (isMidLoot ? BgWinCyanBrush : BgWinMutedBrush);
-            SolidColorBrush tierBorder = isYellowLoot ? BorderYellowBrush : (isMidLoot ? BorderCyanBrush : BorderMutedBrush);
-
-            _cardBorder.Background = isYellowLoot ? BgTooltipYellowBrush : BgTooltipNormalBrush;
-            _cardBorder.BorderBrush = tierBorder;
-            _cardBorder.BorderThickness = isYellowLoot ? new Thickness(1.5) : new Thickness(1.0);
-
-            if (isYellowLoot)
-            {
-                _tierPillText.Text = string.Format("{0}K+/SLOT", threshold / 1000);
-                _tierPillBorder.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                _tierPillBorder.Visibility = Visibility.Collapsed;
-            }
-
-            _modePillText.Text = "MOD SCAN";
-            _modePillText.Foreground = tierAccent;
-            _modePillBorder.BorderBrush = tierBorder;
-
-            _itemNameText.Text = gunRes.BaseGun != null ? gunRes.BaseGun.Name : "Modded Weapon (Inspect Scan)";
-            _itemNameText.Foreground = TextPrimaryBrush;
-
-            // Row 1: Total Mechanic Trade Price (Gun + All Detected Mods)
-            _fleaRowBorder.Background = tierWinBg;
-            _fleaLabelText.Text = "★ MECHANIC TOTAL";
-            _fleaLabelText.Foreground = tierAccent;
-            _fleaPriceText.Text = FormatRub(gunRes.TotalMechanicRub);
-            _fleaPriceText.Foreground = tierAccent;
-            _fleaPriceText.FontSize = 15;
-            _fleaPriceText.FontWeight = FontWeights.Bold;
-
-            double usdRate = TarkovApiService.GetUsdToRubRate(_state.GameMode);
-            double eurRate = TarkovApiService.GetEurToRubRate(_state.GameMode);
-            _fleaAltCurrencyText.Text = string.Format(
-                "~${0}  ·  ~€{1}",
-                FormatConvertedCurrency(gunRes.TotalMechanicRub / usdRate),
-                FormatConvertedCurrency(gunRes.TotalMechanicRub / eurRate));
-            _fleaAltCurrencyText.Foreground = isYellowLoot ? BrushFromHex("#FFFEF08A") : TextSecondaryBrush;
-            _fleaAltCurrencyText.Visibility = Visibility.Visible;
-
-            // Row 2: Breakdown (Base Gun + Detected Mods)
-            _traderRowBorder.Visibility = Visibility.Visible;
-            _traderRowBorder.Background = BgLoseRowBrush;
-            _traderLabelText.Text = string.Format("  BASE + {0} MODS", gunRes.DetectedMods.Count);
-            _traderLabelText.Foreground = TextSecondaryBrush;
-            _traderLabelText.FontWeight = FontWeights.SemiBold;
-            _traderPriceText.Text = string.Format("{0} + {1}", FormatCompactRub(gunRes.BaseGunMechanicRub), FormatCompactRub(gunRes.ModsMechanicRub));
-            _traderPriceText.Foreground = TextPrimaryBrush;
-            _traderPriceText.FontSize = 11;
-            _traderPriceText.FontWeight = FontWeights.SemiBold;
-
-            _metaText.Text = string.Format("Est. {0}/slot ({1} slots) · Mechanic trade-in", FormatCompactRub(perSlot), slots);
-            _metaText.Foreground = tierAccent;
-
-            if (gunRes.DetectedMods.Count > 0)
-            {
-                List<string> topNames = new List<string>();
-                int limit = Math.Min(6, gunRes.DetectedMods.Count);
-                for (int i = 0; i < limit; i++)
-                {
-                    FleaItemResult mod = gunRes.DetectedMods[i];
-                    string label = !string.IsNullOrEmpty(mod.ShortName) ? mod.ShortName : mod.Name;
-                    topNames.Add(label);
-                }
-                string suffix = gunRes.DetectedMods.Count > limit ? string.Format(" +{0} more", gunRes.DetectedMods.Count - limit) : "";
-                _gunHintText.Text = "Mods: " + string.Join(", ", topNames.ToArray()) + suffix;
-                _gunHintText.Foreground = TextSecondaryBrush;
-                _gunHintText.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                _gunHintText.Text = "No extra mods detected — make sure Inspect window mod slots are visible";
-                _gunHintText.Foreground = TextMutedBrush;
-                _gunHintText.Visibility = Visibility.Visible;
-            }
-
-            Opacity = _state.Opacity;
-            Visibility = Visibility.Visible;
-            UpdateLayout();
-            PositionNearCursor(cursorX, cursorY);
-
-            if (_hwnd != IntPtr.Zero)
-            {
-                NativeMethods.SetWindowPos(
-                    _hwnd,
-                    NativeMethods.HWND_TOPMOST,
-                    0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-            }
         }
 
         private void RunModdedGunInspectScan()
@@ -1174,29 +1067,18 @@ namespace TarkovOverlay
                         }
                         else
                         {
-                            _cardBorder.Background = BgTooltipNormalBrush;
-                            _cardBorder.BorderBrush = BorderDebugBrush;
-                            _cardBorder.BorderThickness = new Thickness(1);
-                            _tierPillBorder.Visibility = Visibility.Collapsed;
-                            _itemNameText.Text = "F10 Gun Scan — No Gun/Mods Seen";
-                            _modePillText.Text = "MOD SCAN";
-                            _modePillText.Foreground = AccentCyanBrush;
-                            _modePillBorder.BorderBrush = BorderCyanBrush;
-                            _fleaRowBorder.Background = BgLoseRowBrush;
-                            _fleaLabelText.Text = "TIP:";
-                            _fleaLabelText.Foreground = AccentCyanBrush;
-                            _fleaPriceText.Text = "Open Gun Inspect Window";
-                            _fleaPriceText.Foreground = TextPrimaryBrush;
-                            _fleaPriceText.FontSize = 10.5;
-                            _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
-                            _traderRowBorder.Visibility = Visibility.Collapsed;
-                            _metaText.Text = "Double-click gun so mod tiles show, then press F10";
-                            _metaText.Foreground = TextSecondaryBrush;
-                            _gunHintText.Visibility = Visibility.Collapsed;
-                            Opacity = _state.Opacity;
-                            Visibility = Visibility.Visible;
-                            UpdateLayout();
-                            PositionNearCursor(pt.X, pt.Y);
+                            ApplyTierChrome(false, true);
+                            _itemNameText.Text = "F10 Gun Scan";
+                            _primaryPriceText.Text = "No Gun Seen";
+                            _primaryPriceText.Foreground = AppleCyanBrush;
+                            _primarySubLeftText.Text = "Double-click gun to open Inspect window";
+                            _primarySubLeftText.Foreground = TextSecondaryBrush;
+                            _primarySubRightText.Visibility = Visibility.Collapsed;
+                            _dividerLine.Visibility = Visibility.Collapsed;
+                            _secondaryRow.Visibility = Visibility.Collapsed;
+                            _extraHintText.Text = "Make sure attached mod tiles are visible, then press F10";
+                            _extraHintText.Visibility = Visibility.Visible;
+                            ShowAnimatedNearCursor(pt.X, pt.Y);
                         }
                     }));
                 }
@@ -1219,10 +1101,8 @@ namespace TarkovOverlay
                     string debugDir = System.IO.Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                         ".gemini", "antigravity", "scratch", "tarkov-overlay");
-                    if (!System.IO.Directory.Exists(debugDir))
-                    {
-                        debugDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                    }
+                    if (!System.IO.Directory.Exists(debugDir)) debugDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
                     string pngPath = System.IO.Path.Combine(debugDir, "last_capture.png");
                     string logPath = System.IO.Path.Combine(debugDir, "debug.log");
 
@@ -1237,13 +1117,11 @@ namespace TarkovOverlay
                         "  Pass1(Raw):      {6}\r\n" +
                         "  Pass2(Contrast): {7}\r\n" +
                         "  Match:           {8}\r\n",
-                        DateTime.Now.ToString("HH:mm:ss"),
-                        pt.X, pt.Y, cursorVis,
-                        scan.CaptureRect.ToString(),
-                        m != null ? m.SellableItemCount : -1,
+                        DateTime.Now.ToString("HH:mm:ss"), pt.X, pt.Y, cursorVis,
+                        scan.CaptureRect.ToString(), m != null ? m.SellableItemCount : -1,
                         string.Join(" | ", scan.RawPassLines.ToArray()),
                         string.Join(" | ", scan.ContrastPassLines.ToArray()),
-                        hit != null ? (hit.Name + " | Flea=" + FormatRub(hit.FleaSellPrice) + " | " + hit.BestTraderName + "=" + FormatRub(hit.BestTraderPriceRub)) : "NONE");
+                        hit != null ? (hit.Name + " | Flea=" + FormatRub(hit.FleaSellPrice) + " | " + hit.EffectiveBestTraderName + "=" + FormatRub(hit.EffectiveBestTraderPriceRub)) : "NONE");
 
                     System.IO.File.WriteAllText(logPath, report);
 
@@ -1260,29 +1138,18 @@ namespace TarkovOverlay
                             string seen = scan.RawPassLines.Count > 0
                                 ? string.Join(" | ", scan.RawPassLines.ToArray())
                                 : (scan.ContrastPassLines.Count > 0 ? string.Join(" | ", scan.ContrastPassLines.ToArray()) : "(no text detected)");
-                            _cardBorder.Background = BgTooltipNormalBrush;
-                            _cardBorder.BorderBrush = BorderDebugBrush;
-                            _cardBorder.BorderThickness = new Thickness(1);
-                            _tierPillBorder.Visibility = Visibility.Collapsed;
-                            _itemNameText.Text = "DEBUG [F9] — No Item Match";
-                            _modePillText.Text = m != null ? (m.SellableItemCount + " ITEMS") : "LOADING";
-                            _modePillText.Foreground = AccentCyanBrush;
-                            _modePillBorder.BorderBrush = AccentCyanBrush;
-                            _fleaRowBorder.Background = BgLoseRowBrush;
-                            _fleaLabelText.Text = "OCR:";
-                            _fleaLabelText.Foreground = AccentCyanBrush;
-                            _fleaPriceText.Text = seen.Length > 32 ? seen.Substring(0, 32) + "..." : seen;
-                            _fleaPriceText.Foreground = TextPrimaryBrush;
-                            _fleaPriceText.FontSize = 10.5;
-                            _fleaAltCurrencyText.Visibility = Visibility.Collapsed;
-                            _traderRowBorder.Visibility = Visibility.Collapsed;
-                            _metaText.Text = string.Format("Cursor ({0},{1}) · Saved last_capture.png", pt.X, pt.Y);
-                            _metaText.Foreground = TextMutedBrush;
-                            _gunHintText.Visibility = Visibility.Collapsed;
-                            Opacity = _state.Opacity;
-                            Visibility = Visibility.Visible;
-                            UpdateLayout();
-                            PositionNearCursor(pt.X, pt.Y);
+                            ApplyTierChrome(false, true);
+                            _itemNameText.Text = "Debug [F9]";
+                            _primaryPriceText.Text = "No Match";
+                            _primaryPriceText.Foreground = AppleCyanBrush;
+                            _primarySubLeftText.Text = seen.Length > 38 ? seen.Substring(0, 38) + "..." : seen;
+                            _primarySubLeftText.Foreground = TextSecondaryBrush;
+                            _primarySubRightText.Visibility = Visibility.Collapsed;
+                            _dividerLine.Visibility = Visibility.Collapsed;
+                            _secondaryRow.Visibility = Visibility.Collapsed;
+                            _extraHintText.Text = string.Format("Cursor ({0},{1}) · Saved last_capture.png", pt.X, pt.Y);
+                            _extraHintText.Visibility = Visibility.Visible;
+                            ShowAnimatedNearCursor(pt.X, pt.Y);
                         }
                     }));
                 }
@@ -1291,6 +1158,20 @@ namespace TarkovOverlay
                     ShowTrayBalloon("Debug Snapshot Error", ex.Message);
                 }
             });
+        }
+
+        private string FormatTraderPriceString(FleaItemResult item)
+        {
+            bool usingGunBuild = item.IsGun && !item.IsPreset && item.MechanicDefaultBuildPriceRub > 0 && item.MechanicDefaultBuildPriceRub >= item.BestTraderPriceRub;
+            string priceStr = FormatRub(item.EffectiveBestTraderPriceRub);
+            if (!usingGunBuild)
+            {
+                if (item.BestTraderCurrency == "USD" && item.BestTraderNativePrice > 0)
+                    priceStr = string.Format("{0} (${1:N0})", priceStr, item.BestTraderNativePrice);
+                else if (item.BestTraderCurrency == "EUR" && item.BestTraderNativePrice > 0)
+                    priceStr = string.Format("{0} (€{1:N0})", priceStr, item.BestTraderNativePrice);
+            }
+            return priceStr;
         }
 
         private void UpdateTrayTooltip(string text)
@@ -1303,11 +1184,7 @@ namespace TarkovOverlay
         private void ShowTrayBalloon(string title, string body)
         {
             if (_trayIcon == null) return;
-            try
-            {
-                _trayIcon.ShowBalloonTip(2500, title, body, Forms.ToolTipIcon.None);
-            }
-            catch { }
+            try { _trayIcon.ShowBalloonTip(2500, title, body, Forms.ToolTipIcon.None); } catch { }
         }
 
         private Drawing.Icon CreateTacticalIcon()
@@ -1315,15 +1192,15 @@ namespace TarkovOverlay
             Drawing.Bitmap bmp = new Drawing.Bitmap(32, 32);
             using (Drawing.Graphics g = Drawing.Graphics.FromImage(bmp))
             {
-                g.Clear(Drawing.Color.FromArgb(255, 16, 20, 26));
-                using (Drawing.Pen gold = new Drawing.Pen(Drawing.Color.FromArgb(255, 212, 176, 106), 2.5f))
+                g.Clear(Drawing.Color.FromArgb(255, 0, 0, 0));
+                using (Drawing.Pen yellow = new Drawing.Pen(Drawing.Color.FromArgb(255, 255, 214, 10), 2.5f))
                 {
-                    g.DrawEllipse(gold, 4, 4, 24, 24);
+                    g.DrawEllipse(yellow, 4, 4, 24, 24);
                 }
-                using (Drawing.Font f = new Drawing.Font("Consolas", 14, Drawing.FontStyle.Bold))
-                using (Drawing.SolidBrush b = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 212, 176, 106)))
+                using (Drawing.Font f = new Drawing.Font("Segoe UI", 13, Drawing.FontStyle.Bold))
+                using (Drawing.SolidBrush b = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 255, 214, 10)))
                 {
-                    g.DrawString("₽", f, b, 6, 4);
+                    g.DrawString("₽", f, b, 7, 3);
                 }
             }
             return Drawing.Icon.FromHandle(bmp.GetHicon());
@@ -1335,13 +1212,6 @@ namespace TarkovOverlay
             return string.Format(CultureInfo.InvariantCulture, "{0:N0} ₽", value);
         }
 
-        private static string FormatConvertedCurrency(double amount)
-        {
-            if (amount <= 0) return "0";
-            if (amount < 10.0) return string.Format(CultureInfo.InvariantCulture, "{0:0.0}", amount);
-            return string.Format(CultureInfo.InvariantCulture, "{0:N0}", Math.Round(amount));
-        }
-
         private static string FormatCompactRub(int value)
         {
             if (value >= 1000000) return string.Format(CultureInfo.InvariantCulture, "{0:0.0}M ₽", value / 1000000.0);
@@ -1349,14 +1219,11 @@ namespace TarkovOverlay
             return FormatRub(value);
         }
 
-        private static string FormatScanAge(DateTime? scanUtc)
+        private static string FormatConvertedCurrency(double amount)
         {
-            if (!scanUtc.HasValue) return "";
-            TimeSpan span = DateTime.UtcNow - scanUtc.Value;
-            if (span.TotalMinutes < 1) return "just now";
-            if (span.TotalMinutes < 60) return string.Format("{0}m ago", (int)Math.Round(span.TotalMinutes));
-            if (span.TotalHours < 24) return string.Format("{0}h ago", (int)Math.Round(span.TotalHours));
-            return "";
+            if (amount <= 0) return "0";
+            if (amount < 10.0) return string.Format(CultureInfo.InvariantCulture, "{0:0.0}", amount);
+            return string.Format(CultureInfo.InvariantCulture, "{0:N0}", Math.Round(amount));
         }
     }
 }

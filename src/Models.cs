@@ -143,6 +143,8 @@ namespace TarkovOverlay
         public double Opacity { get; set; }
         public string GameMode { get; set; } // "regular" (PvP) or "pve"
         public int HighlightPerSlotThreshold { get; set; }
+        public string SelectedMapName { get; set; }
+        public bool AutoDeleteScreenshots { get; set; }
         public List<string> RecentSearches { get; set; }
 
         public OverlayState()
@@ -151,9 +153,11 @@ namespace TarkovOverlay
             Top = 24;
             Width = 400;
             Height = 460;
-            Opacity = 0.94;
+            Opacity = 0.96;
             GameMode = "regular";
             HighlightPerSlotThreshold = 20000;
+            SelectedMapName = "Customs";
+            AutoDeleteScreenshots = false;
             RecentSearches = new List<string>();
         }
     }
