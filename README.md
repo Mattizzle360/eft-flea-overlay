@@ -33,6 +33,12 @@ Install the .NET 10 SDK, then run `build.ps1` to produce `TarkovOverlay.exe`. Th
 
 `★ Tasks` and `Boss` start hidden; click them to show them. After a raid screenshot, possible PMC spawns 35-180 m away turn orange and the title shows the nearest one. These are fixed spawn points, not live players.
 
+## This raid's extracts
+
+When the countdown before a raid starts, the overlay looks at the right side of the game screen about once a second, for up to 50 seconds, until it has read Tarkov's extract list. It works with the price checker off. The map then shows only those extracts (`This raid`; `PMC`, `Scav` and `All` bring the others back). If the list was missed, press `O` in game to show it and take a Tarkov screenshot while it is visible. Matching uses English names.
+
+After a raid screenshot, a dotted green line leads from you to the closest extract shown. Pick another extract or a task for a route to that one.
+
 ## Screenshots
 
 With `Del:ON`, new Tarkov screenshots are deleted after they are read, including ones taken in the menus. Files that were there before, and files with any other name, are left alone.

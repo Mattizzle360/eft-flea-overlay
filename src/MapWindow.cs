@@ -77,7 +77,9 @@ namespace TarkovOverlay
         private MapTaskSpot _selectedTask;
 
         private string _activeBottomTab = "extracts"; // "extracts" or "tasks"
-        private string _extractFilter = "pmc";        // "pmc", "scav", "all"
+        private string _extractFilter = "pmc";        // "raid", "pmc", "scav", "all"
+        private ExtractListMatch _raidExtracts;       // Read from the in-game list; null until then
+        private TarkovMapData _raidExtractsMap;
         private string _taskFilter = "all";           // "all", "quest_item", "pinned"
         private string _taskSearchQuery = "";
 
@@ -516,6 +518,7 @@ namespace TarkovOverlay
             }
 
             // Every call is a new raid, so pins from the last one go even if the map is the same
+            ClearRaidExtracts();
             _lastLocation = null;
             _lastPinUtc = null;
             _raidTrail.Clear();
@@ -534,8 +537,40 @@ namespace TarkovOverlay
             TriggerLiveFlash();
         }
 
+        // Lines read from the screen or a screenshot. Returns true once every extract in the list is known.
+        public bool ApplyExtractList(List<string> lines)
+        {
+            if (_activeMap == null) return false;
+            ExtractListMatch match = ExtractListReader.Match(lines, _activeMap);
+            if (match == null) return false;
+
+            bool complete = match.Extracts.Count == match.Listed;
+            // A list that was partly covered or still fading in does not replace a better one
+            if (HasRaidExtracts() && match.Extracts.Count <= _raidExtracts.Extracts.Count) return complete;
+
+            _raidExtracts = match;
+            _raidExtractsMap = _activeMap;
+            _extractFilter = "raid";
+            if (_selectedExtract != null && !match.Extracts.Contains(_selectedExtract)) _selectedExtract = null;
+            RefreshMapAndLists();
+            return complete;
+        }
+
+        private bool HasRaidExtracts()
+        {
+            return _raidExtracts != null && _raidExtractsMap == _activeMap;
+        }
+
+        private void ClearRaidExtracts()
+        {
+            _raidExtracts = null;
+            _raidExtractsMap = null;
+            if (_extractFilter == "raid") _extractFilter = "pmc";
+        }
+
         public void OnRaidEndedFromLog()
         {
+            ClearRaidExtracts();
             _mapLocked = false;
             _liveRaidMapNormalizedName = null;
             _lastLocation = null;
@@ -1713,10 +1748,11 @@ namespace TarkovOverlay
             StackPanel sheetRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(sheetRight, Dock.Right);
 
-            // Extract inline text filters: PMC · Scav · All
+            // Extract inline text filters: This raid (once read) · PMC · Scav · All
             _extractFilterPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             string[][] exFilters = new string[][]
             {
+                new string[] { "raid", "This raid" },
                 new string[] { "pmc", "PMC" },
                 new string[] { "scav", "Scav" },
                 new string[] { "all", "All" }
@@ -2086,7 +2122,14 @@ namespace TarkovOverlay
 
             foreach (KeyValuePair<string, Button> kv in _extractFilterButtons)
             {
-                bool active = kv.Key == _extractFilter;
+                if (kv.Key == "raid")
+                {
+                    kv.Value.IsEnabled = HasRaidExtracts();
+                    kv.Value.Content = !HasRaidExtracts() ? "This raid"
+                        : _raidExtracts.Extracts.Count == _raidExtracts.Listed ? string.Format("This raid ({0})", _raidExtracts.Listed)
+                        : string.Format("This raid ({0} of {1} read)", _raidExtracts.Extracts.Count, _raidExtracts.Listed);
+                }
+                bool active = kv.Key == (_extractFilter == "raid" && !HasRaidExtracts() ? "pmc" : _extractFilter);
                 kv.Value.Foreground = active ? AppleYellowBrush : TextMutedBrush;
                 kv.Value.FontWeight = active ? FontWeights.Bold : FontWeights.SemiBold;
             }
@@ -2952,6 +2995,23 @@ namespace TarkovOverlay
                     StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false
                 });
             }
+            else if (hasPos && visibleExtracts.Count > 0)
+            {
+                // Nothing picked: dotted line to the closest extract (the list is sorted by distance)
+                Point pYou = toCanvas(_lastLocation.X, _lastLocation.Z);
+                Point pDst = toCanvas(visibleExtracts[0].X, visibleExtracts[0].Z);
+                foreach (bool outline in new bool[] { true, false })
+                {
+                    double size = outline ? 6.5 : 4.0;
+                    _mapCanvas.Children.Add(new Line
+                    {
+                        X1 = pYou.X, Y1 = pYou.Y, X2 = pDst.X, Y2 = pDst.Y,
+                        Stroke = outline ? BrushFromHex("#CC000000") : AppleGreenBrush, StrokeThickness = size,
+                        StrokeDashArray = new DoubleCollection { 0, 9.0 / size }, // Gaps are counted in line widths
+                        StrokeDashCap = PenLineCap.Round, IsHitTestVisible = false
+                    });
+                }
+            }
 
             // 8. Glowing YOU Pin + Exact Projected Vision Cone
             if (hasPos)
@@ -3113,9 +3173,10 @@ namespace TarkovOverlay
             List<MapExtractPoint> list = new List<MapExtractPoint>();
             if (_activeMap == null) return list;
 
-            foreach (MapExtractPoint ex in _activeMap.Extracts)
+            bool raidOnly = _extractFilter == "raid" && HasRaidExtracts();
+            foreach (MapExtractPoint ex in raidOnly ? _raidExtracts.Extracts : _activeMap.Extracts)
             {
-                if (_extractFilter == "pmc" && ex.Faction != "pmc" && ex.Faction != "shared") continue;
+                if ((_extractFilter == "pmc" || (_extractFilter == "raid" && !raidOnly)) && ex.Faction != "pmc" && ex.Faction != "shared") continue;
                 if (_extractFilter == "scav" && ex.Faction != "scav" && ex.Faction != "shared") continue;
                 list.Add(ex);
             }

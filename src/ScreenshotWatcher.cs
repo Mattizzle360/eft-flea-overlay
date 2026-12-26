@@ -38,6 +38,7 @@ namespace TarkovOverlay
 
         public bool AutoDeleteAfterRead { get; set; }
         public event Action<ScreenshotLocation> LocationDetected;
+        public Action<string> ReadPicture { get; set; } // Gets each raid screenshot before it is deleted
 
         public ScreenshotWatcher()
         {
@@ -140,7 +141,7 @@ namespace TarkovOverlay
             ScreenshotLocation loc = ParseFilename(fullPath);
             if (loc == null)
             {
-                if (AutoDeleteAfterRead && MenuShotRegex.IsMatch(Path.GetFileName(fullPath))) DeleteSoon(fullPath);
+                if (AutoDeleteAfterRead && MenuShotRegex.IsMatch(Path.GetFileName(fullPath))) FinishSoon(fullPath, null, true);
                 return;
             }
 
@@ -150,19 +151,24 @@ namespace TarkovOverlay
                 handler(loc);
             }
 
-            if (AutoDeleteAfterRead)
-            {
-                DeleteSoon(fullPath);
-            }
+            FinishSoon(fullPath, ReadPicture, AutoDeleteAfterRead);
         }
 
-        private void DeleteSoon(string path)
+        private void FinishSoon(string path, Action<string> read, bool delete)
         {
+            if (read == null && !delete) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 for (int attempt = 0; attempt < 5; attempt++)
                 {
                     Thread.Sleep(600); // Tarkov may still be writing the file
+                    if (read != null)
+                    {
+                        try { read(path); }
+                        catch { if (attempt < 2) continue; }
+                        read = null;
+                    }
+                    if (!delete) return;
                     try
                     {
                         File.Delete(path);

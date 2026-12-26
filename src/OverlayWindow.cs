@@ -44,6 +44,7 @@ namespace TarkovOverlay
         private readonly HoverOcrScanner _scanner;
         private readonly ScreenshotWatcher _screenshotWatcher;
         private readonly TarkovLogWatcher _logWatcher;
+        private readonly ExtractListReader _extractReader;
         private readonly MapWindow _mapWindow;
 
         private HwndSource _hwndSource;
@@ -100,7 +101,14 @@ namespace TarkovOverlay
                 _screenshotWatcher.AutoDeleteAfterRead = enabled;
             };
 
+            _extractReader = new ExtractListReader(delegate(List<string> lines)
+            {
+                return Dispatcher.Invoke(new Func<bool>(delegate { return _mapWindow.ApplyExtractList(lines); }));
+            });
+            _screenshotWatcher.ReadPicture = _extractReader.ReadScreenshot;
+
             _logWatcher = new TarkovLogWatcher();
+            _logWatcher.RaidStarting += _extractReader.WatchRaidStart;
             _logWatcher.RaidMapDetected += OnLogRaidMapDetected;
             _logWatcher.RaidEnded += OnLogRaidEnded;
 
@@ -202,6 +210,7 @@ namespace TarkovOverlay
 
         private void OnLogRaidEnded()
         {
+            _extractReader.StopWatching();
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 _mapWindow.OnRaidEndedFromLog();
@@ -258,6 +267,7 @@ namespace TarkovOverlay
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
             }
+            if (_extractReader != null) _extractReader.Dispose();
             if (_scanner != null) _scanner.Dispose();
             if (_mapWindow != null)
             {

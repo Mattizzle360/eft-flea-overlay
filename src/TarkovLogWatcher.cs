@@ -50,6 +50,7 @@ namespace TarkovOverlay
         private bool _disposed;
 
         public event Action<string> RaidMapDetected;
+        public event Action RaidStarting; // The countdown before a raid has begun
         public event Action RaidEnded;
 
         public TarkovLogWatcher()
@@ -154,7 +155,7 @@ namespace TarkovOverlay
                 string chunk = ReadAppendedText(_activeLogFile, ref _lastReadOffset);
                 if (string.IsNullOrEmpty(chunk)) return;
 
-                ParseLogChunk(chunk);
+                ParseLogChunk(chunk, isInitialScan);
             }
             catch
             {
@@ -224,11 +225,12 @@ namespace TarkovOverlay
             }
         }
 
-        private void ParseLogChunk(string chunk)
+        private void ParseLogChunk(string chunk, bool isInitialScan)
         {
             string[] lines = chunk.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             string detectedMapInChunk = null;
             bool endedAfterMap = false;
+            bool starting = false;
 
             foreach (string line in lines)
             {
@@ -246,6 +248,11 @@ namespace TarkovOverlay
                 else if (RaidEndRegex.IsMatch(line))
                 {
                     endedAfterMap = true;
+                    starting = false;
+                }
+                else if (line.Contains("|GameStarting:"))
+                {
+                    starting = true;
                 }
             }
 
@@ -266,6 +273,13 @@ namespace TarkovOverlay
                 _lastDetectedMap = null;
                 Action endHandler = RaidEnded;
                 if (endHandler != null) endHandler();
+            }
+
+            // Lines from before the overlay was opened are too old: the extract list is gone by then
+            if (starting && !isInitialScan)
+            {
+                Action startHandler = RaidStarting;
+                if (startHandler != null) startHandler();
             }
         }
 
