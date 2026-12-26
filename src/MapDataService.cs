@@ -3,10 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using System.Text;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 
 namespace TarkovOverlay
 {
@@ -166,29 +164,25 @@ namespace TarkovOverlay
 
             return Task.Run(delegate
             {
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                if (ServicePointManager.DefaultConnectionLimit < 16) ServicePointManager.DefaultConnectionLimit = 16;
 
                 string mapsUrl = BaseUrl + "/" + mode + "/maps";
                 string enUrl = BaseUrl + "/" + mode + "/maps_en";
                 string tasksUrl = BaseUrl + "/" + mode + "/tasks";
                 string tasksEnUrl = BaseUrl + "/" + mode + "/tasks_en";
 
-                Task<string> mapsTask = Task.Run(delegate { return DownloadText(mapsUrl); });
-                Task<string> enTask = Task.Run(delegate { return DownloadText(enUrl); });
-                Task<string> tasksTask = Task.Run(delegate { try { return DownloadText(tasksUrl); } catch { return null; } });
-                Task<string> tasksEnTask = Task.Run(delegate { try { return DownloadText(tasksEnUrl); } catch { return null; } });
+                Task<string> mapsTask = Task.Run(delegate { return Http.GetText(mapsUrl); });
+                Task<string> enTask = Task.Run(delegate { return Http.GetText(enUrl); });
+                Task<string> tasksTask = Task.Run(delegate { try { return Http.GetText(tasksUrl); } catch { return null; } });
+                Task<string> tasksEnTask = Task.Run(delegate { try { return Http.GetText(tasksEnUrl); } catch { return null; } });
                 Task.WaitAll(mapsTask, enTask, tasksTask, tasksEnTask);
 
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = int.MaxValue;
 
-                Dictionary<string, string> en = ParseStringTable(ser, enTask.Result);
+                Dictionary<string, string> en = ParseStringTable(enTask.Result);
                 List<TarkovMapData> result = new List<TarkovMapData>();
                 Dictionary<string, TarkovMapData> mapById = new Dictionary<string, TarkovMapData>(StringComparer.OrdinalIgnoreCase);
                 Dictionary<string, TarkovMapData> mapByNorm = new Dictionary<string, TarkovMapData>(StringComparer.OrdinalIgnoreCase);
 
-                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(mapsTask.Result);
+                Dictionary<string, object> root = Json.ParseObject(mapsTask.Result);
                 if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>)) return result;
                 Dictionary<string, object> data = (Dictionary<string, object>)root["data"];
                 if (!data.ContainsKey("maps") || !(data["maps"] is Dictionary<string, object>)) return result;
@@ -407,7 +401,7 @@ namespace TarkovOverlay
                 {
                     try
                     {
-                        AttachTasksToMaps(ser, tasksTask.Result, tasksEnTask.Result, mapById);
+                        AttachTasksToMaps(tasksTask.Result, tasksEnTask.Result, mapById);
                     }
                     catch { }
                 }
@@ -434,10 +428,10 @@ namespace TarkovOverlay
             });
         }
 
-        private static void AttachTasksToMaps(JavaScriptSerializer ser, string tasksJson, string tasksEnJson, Dictionary<string, TarkovMapData> mapById)
+        private static void AttachTasksToMaps(string tasksJson, string tasksEnJson, Dictionary<string, TarkovMapData> mapById)
         {
-            Dictionary<string, string> ten = ParseStringTable(ser, tasksEnJson);
-            Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(tasksJson);
+            Dictionary<string, string> ten = ParseStringTable(tasksEnJson);
+            Dictionary<string, object> root = Json.ParseObject(tasksJson);
             if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>)) return;
             Dictionary<string, object> data = (Dictionary<string, object>)root["data"];
 
@@ -757,11 +751,11 @@ namespace TarkovOverlay
             return sb.ToString().Trim();
         }
 
-        private static Dictionary<string, string> ParseStringTable(JavaScriptSerializer ser, string json)
+        private static Dictionary<string, string> ParseStringTable(string json)
         {
             Dictionary<string, string> en = new Dictionary<string, string>(StringComparer.Ordinal);
             if (string.IsNullOrEmpty(json)) return en;
-            Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+            Dictionary<string, object> root = Json.ParseObject(json);
             if (root != null && root.ContainsKey("data") && root["data"] is Dictionary<string, object>)
             {
                 foreach (KeyValuePair<string, object> kv in (Dictionary<string, object>)root["data"])
@@ -770,21 +764,6 @@ namespace TarkovOverlay
                 }
             }
             return en;
-        }
-
-        private static string DownloadText(string url)
-        {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/2.0";
-            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.Timeout = 25000;
-            req.ReadWriteTimeout = 25000;
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-            {
-                return sr.ReadToEnd();
-            }
         }
 
         private static string ResolveEn(Dictionary<string, string> en, string key, string fallback)

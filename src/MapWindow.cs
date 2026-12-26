@@ -84,7 +84,18 @@ namespace TarkovOverlay
         private bool _showTasksLayer = true;
         private bool _showBossesLayer = true;
         private bool _showHazardsLayer = true;
-        private bool _zoomFollowPlayer;
+
+        // Map view: _viewU/_viewV is the map point (0..1) shown in the middle, _zoom 1 = whole map
+        private const double MaxZoom = 8.0;
+        private double _zoom = 1.0;
+        private double _viewU = 0.5;
+        private double _viewV = 0.5;
+        private double _drawW, _drawH, _drawLeft, _drawTop;
+        private string _viewMapName;
+        private bool _panArmed;
+        private bool _isPanning;
+        private Point _panLast;
+        private bool _redrawQueued;
         private bool _isLoadingActiveMapImage;
         private bool _pendingShowOnMapsLoaded;
         private bool _isSheetExpanded;
@@ -124,7 +135,8 @@ namespace TarkovOverlay
         private Button _layerTasksBtn;
         private Button _layerBossesBtn;
         private Button _layerHazardsBtn;
-        private Button _zoomBtn;
+        private Button _zoomResetBtn;
+        private Button _pricesBtn;
 
         // Layer 3: Slim Bottom Dynamic Island Dock + Expandable Drawer Sheet
         private Border _bottomDockBorder;
@@ -163,6 +175,7 @@ namespace TarkovOverlay
         private Dictionary<string, Button> _taskFilterButtons = new Dictionary<string, Button>();
 
         public event Action<bool> AutoDeleteChanged;
+        public event Action PriceToggleRequested;
 
         public MapWindow(OverlayState state)
         {
@@ -180,7 +193,7 @@ namespace TarkovOverlay
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             Topmost = true;
-            ShowInTaskbar = false;
+            ShowInTaskbar = true; // So a minimized map can be brought back from the taskbar
             ShowActivated = false;
             ResizeMode = ResizeMode.NoResize;
             SnapsToDevicePixels = true;
@@ -371,7 +384,7 @@ namespace TarkovOverlay
 
         private void AdaptWindowSizeForActiveMap(bool recenterOnTargetMonitor)
         {
-            if (_isAdaptingSize) return;
+            if (_isAdaptingSize || WindowState == WindowState.Minimized) return;
             _isAdaptingSize = true;
             try
             {
@@ -437,6 +450,10 @@ namespace TarkovOverlay
             ShowActivated = false;
             if (!IsVisible) Show();
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (WindowState == WindowState.Minimized && hwnd != IntPtr.Zero)
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            }
             if (hwnd != IntPtr.Zero)
             {
                 NativeMethods.SetWindowPos(
@@ -458,7 +475,7 @@ namespace TarkovOverlay
 
         public void ToggleVisible()
         {
-            if (IsVisible) Hide();
+            if (IsVisible && WindowState != WindowState.Minimized) Hide();
             else ShowWithoutStealingFocus();
         }
 
@@ -494,7 +511,9 @@ namespace TarkovOverlay
             RebuildMapPopover();
             if (showOnSecondMonitor)
             {
-                if (_activeMap != null) ShowWithoutStealingFocus();
+                // Loading into a raid does not undo a minimize; taking a screenshot does
+                if (WindowState == WindowState.Minimized) { }
+                else if (_activeMap != null) ShowWithoutStealingFocus();
                 else _pendingShowOnMapsLoaded = true;
             }
             RefreshMapAndLists();
@@ -549,6 +568,7 @@ namespace TarkovOverlay
             _lastPinUtc = DateTime.UtcNow;
             _raidTrail.Add(loc);
             if (_raidTrail.Count > 40) _raidTrail.RemoveAt(0);
+            if (_zoom > 1.01) CenterOnPlayer(); // Keep a zoomed-in map on you
 
             EnsureActiveMapImageLoaded();
             RebuildMapPopover();
@@ -693,6 +713,16 @@ namespace TarkovOverlay
             {
                 if (_isMapPopoverOpen) CloseMapPopover();
                 if (_isSheetExpanded && e.OriginalSource == _mapCanvas) SetSheetExpanded(false);
+                _panArmed = true;
+                _panLast = e.GetPosition(_mapCanvas);
+            };
+            _mapCanvas.MouseMove += OnMapMouseMove;
+            _mapCanvas.MouseLeftButtonUp += delegate { EndPan(); };
+            _mapCanvas.LostMouseCapture += delegate { EndPan(); };
+            _mapCanvas.MouseWheel += delegate(object s, MouseWheelEventArgs e)
+            {
+                ZoomAt(e.GetPosition(_mapCanvas), Math.Pow(1.25, e.Delta / 120.0));
+                e.Handled = true;
             };
             _clippedContentHost.Children.Add(_mapCanvas);
 
@@ -738,6 +768,7 @@ namespace TarkovOverlay
             // Layer 2: Slim Floating Corner Chips (Top-Left + Top-Right)
             _clippedContentHost.Children.Add(BuildTopLeftChip());
             _clippedContentHost.Children.Add(BuildTopRightLayerRail());
+            _clippedContentHost.Children.Add(BuildZoomChip());
 
             // Layer 3: Slim Bottom Dynamic Island Dock + Expandable Drawer Sheet
             _clippedContentHost.Children.Add(BuildBottomDock());
@@ -1031,6 +1062,18 @@ namespace TarkovOverlay
             };
             sp.Children.Add(_autoDeleteBtn);
 
+            sp.Children.Add(CreateVerticalHairline(7));
+
+            _pricesBtn = CreateInlineTextButton("", 10, FontWeights.SemiBold);
+            _pricesBtn.ToolTip = "Turn item price popups on or off [F8]";
+            _pricesBtn.Click += delegate
+            {
+                Action handler = PriceToggleRequested;
+                if (handler != null) handler();
+            };
+            sp.Children.Add(_pricesBtn);
+            RefreshPriceButton();
+
             chip.Child = sp;
             return chip;
         }
@@ -1100,15 +1143,12 @@ namespace TarkovOverlay
 
             sp.Children.Add(CreateVerticalHairline(6));
 
-            _zoomBtn = CreateInlineTextButton("2.2×", 10, FontWeights.Bold);
-            _zoomBtn.ToolTip = "Toggle between Full Map view and 2.2x Zoom centered on YOU";
-            _zoomBtn.Click += delegate
-            {
-                _zoomFollowPlayer = !_zoomFollowPlayer;
-                UpdateControlsAppearance();
-                RedrawMapCanvas();
-            };
-            sp.Children.Add(_zoomBtn);
+            Button minimizeBtn = CreateInlineTextButton("–", 12, FontWeights.Bold);
+            minimizeBtn.Foreground = TextSecondaryBrush;
+            minimizeBtn.Padding = new Thickness(3, 0, 3, 1);
+            minimizeBtn.ToolTip = "Minimize to the taskbar";
+            minimizeBtn.Click += delegate { WindowState = WindowState.Minimized; };
+            sp.Children.Add(minimizeBtn);
 
             sp.Children.Add(CreateVerticalHairline(6));
 
@@ -1121,6 +1161,174 @@ namespace TarkovOverlay
 
             chip.Child = sp;
             return chip;
+        }
+
+        private UIElement BuildZoomChip()
+        {
+            Border chip = new Border
+            {
+                Background = BgChipBrush,
+                BorderBrush = BorderChipBrush,
+                BorderThickness = new Thickness(1.0),
+                CornerRadius = new CornerRadius(14),
+                Width = 40,
+                Padding = new Thickness(0, 5, 0, 5),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            StackPanel sp = new StackPanel();
+
+            Button zoomIn = CreateInlineTextButton("+", 15, FontWeights.Bold);
+            zoomIn.ToolTip = "Zoom in (mouse wheel)";
+            zoomIn.Click += delegate { ZoomAt(ViewCenter(), 1.5); };
+
+            _zoomResetBtn = CreateInlineTextButton("1×", 10, FontWeights.Bold);
+            _zoomResetBtn.ToolTip = "Show the whole map";
+            _zoomResetBtn.Click += delegate
+            {
+                ResetView();
+                RedrawMapCanvas();
+            };
+
+            Button zoomOut = CreateInlineTextButton("−", 15, FontWeights.Bold);
+            zoomOut.ToolTip = "Zoom out (mouse wheel)";
+            zoomOut.Click += delegate { ZoomAt(ViewCenter(), 1.0 / 1.5); };
+
+            Button centerMe = CreateInlineTextButton("Me", 10, FontWeights.Bold);
+            centerMe.ToolTip = "Zoom to my last position";
+            centerMe.Click += delegate
+            {
+                if (!HasLivePositionOnActiveMap()) return;
+                _zoom = Math.Max(_zoom, 2.5);
+                CenterOnPlayer();
+                RedrawMapCanvas();
+            };
+
+            foreach (Button b in new Button[] { zoomIn, _zoomResetBtn, zoomOut, centerMe })
+            {
+                b.Foreground = TextSecondaryBrush;
+                b.Padding = new Thickness(4, 3, 4, 3);
+                b.HorizontalAlignment = HorizontalAlignment.Center;
+                sp.Children.Add(b);
+            }
+            chip.Child = sp;
+            return chip;
+        }
+
+        public void RefreshPriceButton()
+        {
+            if (_pricesBtn == null) return;
+            _pricesBtn.Content = _state.HoverPricesEnabled ? "Prices:ON" : "Prices:OFF";
+            _pricesBtn.Foreground = _state.HoverPricesEnabled ? AppleGreenBrush : TextSecondaryBrush;
+        }
+
+        // ==================== MAP DRAG & ZOOM ====================
+
+        private void ResetView()
+        {
+            _zoom = 1.0;
+            _viewU = 0.5;
+            _viewV = 0.5;
+        }
+
+        private Point ViewCenter()
+        {
+            return new Point(
+                _mapCanvas.ActualWidth * 0.5,
+                CanvasTopSafePad + Math.Max(40.0, _mapCanvas.ActualHeight - CanvasTopSafePad - CanvasBottomSafePad) * 0.5);
+        }
+
+        private void CenterOnPlayer()
+        {
+            MapVisualMeta meta = _activeMap != null ? MapImageService.GetMeta(_activeMap.NormalizedName) : null;
+            if (meta == null || _lastLocation == null) return;
+            meta.WorldToImageUV(_lastLocation.X, _lastLocation.Z, out _viewU, out _viewV);
+        }
+
+        // Zooms while keeping the map point under the given position where it is
+        private void ZoomAt(Point at, double factor)
+        {
+            double newZoom = Math.Max(1.0, Math.Min(MaxZoom, _zoom * factor));
+            if (_drawW < 1 || _drawH < 1 || Math.Abs(newZoom - _zoom) < 0.0001) return;
+            double u = (at.X - _drawLeft) / _drawW;
+            double v = (at.Y - _drawTop) / _drawH;
+            double ratio = newZoom / _zoom;
+            Point center = ViewCenter();
+            _viewU = u + (center.X - at.X) / (_drawW * ratio);
+            _viewV = v + (center.Y - at.Y) / (_drawH * ratio);
+            _zoom = newZoom;
+            UpdateMapPlacement(_drawW / _drawH);
+            QueueRedraw();
+        }
+
+        private void OnMapMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_panArmed) return;
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                EndPan();
+                return;
+            }
+            Point now = e.GetPosition(_mapCanvas);
+            Vector delta = now - _panLast;
+            if (!_isPanning)
+            {
+                if (delta.Length < 5.0) return; // Still a click on a pin, not a drag
+                _isPanning = true;
+                _mapCanvas.CaptureMouse();
+                _mapCanvas.Cursor = Cursors.SizeAll;
+            }
+            _panLast = now;
+            if (_drawW < 1 || _drawH < 1) return;
+            _viewU -= delta.X / _drawW;
+            _viewV -= delta.Y / _drawH;
+            UpdateMapPlacement(_drawW / _drawH);
+            QueueRedraw();
+        }
+
+        private void EndPan()
+        {
+            _panArmed = false;
+            if (!_isPanning) return;
+            _isPanning = false;
+            _mapCanvas.Cursor = null;
+            _mapCanvas.ReleaseMouseCapture();
+        }
+
+        // Many mouse events can arrive per frame; draw once for all of them
+        private void QueueRedraw()
+        {
+            if (_redrawQueued) return;
+            _redrawQueued = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(delegate
+            {
+                _redrawQueued = false;
+                RedrawMapCanvas();
+            }));
+        }
+
+        // Works out where the map image goes for the current zoom and center, without letting it leave the window
+        private void UpdateMapPlacement(double aspect)
+        {
+            double cw = _mapCanvas.ActualWidth;
+            double availW = Math.Max(40.0, cw - CanvasSideSafePad * 2.0);
+            double availH = Math.Max(40.0, _mapCanvas.ActualHeight - CanvasTopSafePad - CanvasBottomSafePad);
+            double fitW = Math.Min(availW, availH * aspect);
+            _drawW = fitW * _zoom;
+            _drawH = fitW / aspect * _zoom;
+
+            Point center = ViewCenter();
+            _drawLeft = PlaceAxis(center.X - _viewU * _drawW, _drawW, CanvasSideSafePad, availW);
+            _drawTop = PlaceAxis(center.Y - _viewV * _drawH, _drawH, CanvasTopSafePad, availH);
+            _viewU = (center.X - _drawLeft) / _drawW;
+            _viewV = (center.Y - _drawTop) / _drawH;
+        }
+
+        private static double PlaceAxis(double wanted, double size, double start, double avail)
+        {
+            if (size <= avail) return start + (avail - size) * 0.5;
+            return Math.Min(start, Math.Max(start + avail - size, wanted));
         }
 
         private UIElement BuildBottomDock()
@@ -1706,11 +1914,7 @@ namespace TarkovOverlay
                 _autoDeleteBtn.Content = _state.AutoDeleteScreenshots ? "Del:ON" : "Del:OFF";
                 _autoDeleteBtn.Foreground = _state.AutoDeleteScreenshots ? AppleYellowBrush : TextSecondaryBrush;
             }
-            if (_zoomBtn != null)
-            {
-                _zoomBtn.Content = "2.2×";
-                _zoomBtn.Foreground = _zoomFollowPlayer ? AppleYellowBrush : TextSecondaryBrush;
-            }
+            RefreshPriceButton();
             if (_layerTasksBtn != null)
             {
                 _layerTasksBtn.Foreground = _showTasksLayer ? ApplePurpleBrush : TextOffBrush;
@@ -2152,7 +2356,6 @@ namespace TarkovOverlay
 
             double topPad = CanvasTopSafePad;
             double bottomPad = CanvasBottomSafePad;
-            double sidePad = CanvasSideSafePad;
 
             Func<double, double, Point> toCanvas = null;
 
@@ -2163,41 +2366,24 @@ namespace TarkovOverlay
                 if (imgW < 1) imgW = 1000;
                 if (imgH < 1) imgH = 1000;
 
-                double availW = Math.Max(40.0, cw - sidePad * 2.0);
-                double availH = Math.Max(40.0, ch - topPad - bottomPad);
-                double fitScale = Math.Min(availW / imgW, availH / imgH);
-                double zoomFactor = (_zoomFollowPlayer && hasPos) ? 2.2 : 1.0;
-
-                double drawW = imgW * fitScale * zoomFactor;
-                double drawH = imgH * fitScale * zoomFactor;
-                double drawLeft = sidePad + (availW - drawW) * 0.5;
-                double drawTop = topPad + (availH - drawH) * 0.5;
-
-                if (zoomFactor > 1.01 && _lastLocation != null)
+                if (_viewMapName != _activeMap.NormalizedName)
                 {
-                    double pu, pv;
-                    meta.WorldToImageUV(_lastLocation.X, _lastLocation.Z, out pu, out pv);
-                    double centerX = cw * 0.5;
-                    double centerY = topPad + availH * 0.5;
-                    drawLeft = centerX - pu * drawW;
-                    drawTop = centerY - pv * drawH;
-
-                    if (drawW > cw)
-                        drawLeft = Math.Min(sidePad, Math.Max(cw - sidePad - drawW, drawLeft));
-                    else
-                        drawLeft = (cw - drawW) * 0.5;
-
-                    if (drawH > ch)
-                        drawTop = Math.Min(topPad, Math.Max(ch - bottomPad - drawH, drawTop));
-                    else
-                        drawTop = topPad + (availH - drawH) * 0.5;
+                    _viewMapName = _activeMap.NormalizedName;
+                    ResetView();
+                }
+                UpdateMapPlacement(imgW / imgH);
+                double drawW = _drawW, drawH = _drawH, drawLeft = _drawLeft, drawTop = _drawTop;
+                if (_zoomResetBtn != null)
+                {
+                    _zoomResetBtn.Content = _zoom.ToString("0.#") + "×";
+                    _zoomResetBtn.Foreground = _zoom > 1.01 ? AppleYellowBrush : TextSecondaryBrush;
                 }
 
                 if (mapBmp != null)
                 {
                     Image img = new Image
                     {
-                        Source = mapBmp,
+                        Source = GetMapSource(mapBmp, drawW),
                         Width = drawW,
                         Height = drawH,
                         Stretch = Stretch.Fill,
@@ -2717,6 +2903,25 @@ namespace TarkovOverlay
                 Canvas.SetTop(loadingPill, Math.Max(topPad + 16, ch - bottomPad - loadingPill.DesiredSize.Height - 16));
                 _mapCanvas.Children.Add(loadingPill);
             }
+        }
+
+        private BitmapSource _smallMap;
+        private BitmapImage _smallMapFor;
+
+        // Shrinking the full 4096px image on every frame is slow, so the zoomed-out view uses a smaller copy
+        private BitmapSource GetMapSource(BitmapImage full, double drawW)
+        {
+            const double smallWidth = 1400.0;
+            if (full.PixelWidth <= smallWidth || drawW > smallWidth) return full;
+            if (_smallMapFor != full)
+            {
+                double k = smallWidth / full.PixelWidth;
+                BitmapSource scaled = new TransformedBitmap(full, new ScaleTransform(k, k));
+                _smallMap = new CachedBitmap(scaled, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                _smallMap.Freeze();
+                _smallMapFor = full;
+            }
+            return _smallMap;
         }
 
         private void DrawFallbackGrid(double cw, double ch)

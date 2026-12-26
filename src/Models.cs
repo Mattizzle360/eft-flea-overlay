@@ -154,6 +154,7 @@ namespace TarkovOverlay
         public int HighlightPerSlotThreshold { get; set; }
         public string SelectedMapName { get; set; }
         public bool AutoDeleteScreenshots { get; set; }
+        public bool HoverPricesEnabled { get; set; } // Off by default: the map is the main feature
         public List<string> PinnedTasks { get; set; }
         public List<string> RecentSearches { get; set; }
 
@@ -168,6 +169,7 @@ namespace TarkovOverlay
             HighlightPerSlotThreshold = 20000;
             SelectedMapName = "Customs";
             AutoDeleteScreenshots = false;
+            HoverPricesEnabled = false;
             PinnedTasks = new List<string>();
             RecentSearches = new List<string>();
         }

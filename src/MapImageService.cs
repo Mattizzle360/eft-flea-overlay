@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -150,7 +149,7 @@ namespace TarkovOverlay
 
     public static class MapImageService
     {
-        private const string CacheVersion = "v1";
+        private const string CacheVersion = "v2";
         private static readonly object _lock = new object();
         private static readonly Dictionary<string, MapVisualMeta> _meta = new Dictionary<string, MapVisualMeta>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, BitmapImage> _memCache = new Dictionary<string, BitmapImage>(StringComparer.OrdinalIgnoreCase);
@@ -162,42 +161,42 @@ namespace TarkovOverlay
             RegisterTile("customs", 180,
                 new double[] { 0.23896557775529176, 168.6241482183996, 0.23896557775529176, 136.3617596092633 },
                 705.64, -305.53, -365.64, 235.54,
-                "https://assets.tarkov.dev/maps/customs_26-12-18/main/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/customs_26-12-18/main/{z}/{x}/{y}.png", 4);
 
             RegisterTile("woods", 180,
                 new double[] { 0.1855, 112.95, 0.1855, 167.85 },
                 646.0, -914.0, -761.0, 442.0,
-                "https://assets.tarkov.dev/maps/woods/main_0.16/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/woods/main_0.16/{z}/{x}/{y}.png", 4);
 
             RegisterTile("shoreline", 180,
                 new double[] { 0.16, 83.2, 0.16, 111.1 },
                 504.0, -415.0, -1056.0, 618.0,
-                "https://assets.tarkov.dev/maps/shoreline/main_summer/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/shoreline/main_summer/{z}/{x}/{y}.png", 4);
 
             RegisterTile("interchange", 180,
                 new double[] { 0.23344884187488602, 149.40725879992706, 0.23344884187488602, 129.91593048969543 },
                 640.0, -478.8, -456.6, 462.4,
-                "https://assets.tarkov.dev/maps/interchange_summer/main/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/interchange_summer/main/{z}/{x}/{y}.png", 4);
 
             RegisterTile("reserve", 180,
                 new double[] { 0.395, 122.0, 0.395, 137.65 },
                 289.0, -293.0, -303.0, 244.0,
-                "https://assets.tarkov.dev/maps/reserve/main/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/reserve/main/{z}/{x}/{y}.png", 4);
 
             RegisterTile("factory", 90,
                 new double[] { 1.629765625, 119.85296406250002, 1.629765625, 139.41015156250003 },
                 85.54, -83.54, -71.54, 73.54,
-                "https://assets.tarkov.dev/maps/factory_v3/main/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/factory_v3/main/{z}/{x}/{y}.png", 4);
 
             RegisterTile("ground-zero", 180,
                 new double[] { 0.524, 167.3, 0.524, 65.1 },
                 249.0, -124.0, -99.0, 364.0,
-                "https://assets.tarkov.dev/maps/groundzero/main_summer/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/groundzero/main_summer/{z}/{x}/{y}.png", 4);
 
             RegisterTile("the-lab", 270,
                 new double[] { 0.575, 281.2, 0.575, 193.7 },
                 -80.0, -477.0, -287.0, -193.0,
-                "https://assets.tarkov.dev/maps/labs_v4/1st/{z}/{x}/{y}.png", 2);
+                "https://assets.tarkov.dev/maps/labs_v4/1st/{z}/{x}/{y}.png", 4);
 
             RegisterSvg("streets-of-tarkov", 180,
                 new double[] { 0.38, 0.0, 0.38, 0.0 },
@@ -292,6 +291,8 @@ namespace TarkovOverlay
                         {
                             lock (_lock)
                             {
+                                // A sharp map takes about 64 MB, so only the current one stays in memory
+                                _memCache.Clear();
                                 _memCache[normalizedName] = loaded;
                             }
                         }
@@ -336,11 +337,6 @@ namespace TarkovOverlay
                 }
             }
 
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            if (ServicePointManager.DefaultConnectionLimit < 16)
-            {
-                ServicePointManager.DefaultConnectionLimit = 16;
-            }
 
             if (meta.IsTileMap)
             {
@@ -449,18 +445,7 @@ namespace TarkovOverlay
         {
             try
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.UserAgent = "TarkovFleaOverlay/2.0";
-                req.Timeout = 15000;
-                req.ReadWriteTimeout = 15000;
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (Stream s = resp.GetResponseStream())
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    s.CopyTo(ms);
-                    return new TileResult { TileX = tx, TileY = ty, Bytes = ms.ToArray() };
-                }
+                return new TileResult { TileX = tx, TileY = ty, Bytes = Http.GetBytes(url) };
             }
             catch
             {
@@ -470,7 +455,7 @@ namespace TarkovOverlay
 
         private static void BuildAndSaveSvgMap(MapVisualMeta meta, string outPath)
         {
-            string svgText = DownloadText(meta.SvgUrl);
+            string svgText = Http.GetText(meta.SvgUrl);
             if (string.IsNullOrEmpty(svgText)) return;
 
             // Render WPF DrawingVisual on a dedicated STA thread so RenderTargetBitmap works cleanly from background workers
@@ -544,7 +529,7 @@ namespace TarkovOverlay
             if (vbW <= 0) vbW = 1000;
             if (vbH <= 0) vbH = 1000;
 
-            double maxDim = 1100.0;
+            double maxDim = 4096.0;
             double scale = Math.Min(maxDim / vbW, maxDim / vbH);
             int bmpW = Math.Max(64, (int)Math.Round(vbW * scale));
             int bmpH = Math.Max(64, (int)Math.Round(vbH * scale));
@@ -909,21 +894,6 @@ namespace TarkovOverlay
                 prev = c;
             }
             return sb.ToString();
-        }
-
-        private static string DownloadText(string url)
-        {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/2.0";
-            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.Timeout = 20000;
-            req.ReadWriteTimeout = 20000;
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-            {
-                return sr.ReadToEnd();
-            }
         }
 
         private static BitmapImage LoadFrozenBitmapFromFile(string path)

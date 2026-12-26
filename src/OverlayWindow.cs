@@ -88,7 +88,9 @@ namespace TarkovOverlay
             _showMapOnStart = showMapOnStart;
             _state = StateStore.Load();
             _scanner = new HoverOcrScanner();
+            _isPaused = !_state.HoverPricesEnabled;
             _mapWindow = new MapWindow(_state);
+            _mapWindow.PriceToggleRequested += TogglePause;
 
             _screenshotWatcher = new ScreenshotWatcher();
             _screenshotWatcher.AutoDeleteAfterRead = _state.AutoDeleteScreenshots;
@@ -784,6 +786,7 @@ namespace TarkovOverlay
             _autoRefreshTimer.Interval = TimeSpan.FromMinutes(1);
             _autoRefreshTimer.Tick += delegate
             {
+                if (_isPaused && _matcher != null) return;
                 TriggerLiveHoverRefresh(_currentItem != null ? _currentItem.Id : null, _matchedCursorX, _matchedCursorY);
             };
             _autoRefreshTimer.Start();
@@ -964,7 +967,7 @@ namespace TarkovOverlay
                 {
                     ShowTrayBalloon(
                         "EFT Dynamic Island Overlay Ready (" + label + ")",
-                        "Hover any item for live Flea/Trader prices · Press PrintScreen in-raid to pop up your Spawn & Extract Map on Monitor 2!");
+                        "Price checker is " + (_isPaused ? "off (F8 turns it on)" : "on (F8 turns it off)") + " · Press your Tarkov screenshot key in a raid to see where you are.");
                 }
             }
             catch (Exception ex)
@@ -1020,7 +1023,7 @@ namespace TarkovOverlay
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
-            _pauseMenuItem = new Forms.ToolStripMenuItem("Pause Hover Detection (F8)");
+            _pauseMenuItem = new Forms.ToolStripMenuItem(PriceMenuText());
             _pauseMenuItem.Click += delegate { Dispatcher.Invoke(new Action(TogglePause)); };
             menu.Items.Add(_pauseMenuItem);
 
@@ -1087,19 +1090,26 @@ namespace TarkovOverlay
             LoadMapsAsync();
         }
 
+        private string PriceMenuText()
+        {
+            return _isPaused ? "Turn Price Checker On (F8)" : "Turn Price Checker Off (F8)";
+        }
+
         private void TogglePause()
         {
             _isPaused = !_isPaused;
+            _state.HoverPricesEnabled = !_isPaused;
+            StateStore.Save(_state);
+            _mapWindow.RefreshPriceButton();
             if (_isPaused)
             {
                 HideTooltip();
-                _pauseMenuItem.Text = "Resume Hover Detection (F8)";
-                ShowTrayBalloon("EFT Overlay Paused", "Hover price detection paused. Press F8 to resume.");
+                _pauseMenuItem.Text = PriceMenuText();
             }
             else
             {
-                _pauseMenuItem.Text = "Pause Hover Detection (F8)";
-                ShowTrayBalloon("EFT Overlay Active", "Hover over any item to compare Flea vs Trader.");
+                _pauseMenuItem.Text = PriceMenuText();
+                TriggerLiveHoverRefresh(null, 0, 0); // Prices are not kept fresh while the checker is off
             }
         }
 

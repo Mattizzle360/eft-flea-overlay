@@ -3,10 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using System.Text;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 
 namespace TarkovOverlay
 {
@@ -187,7 +185,6 @@ namespace TarkovOverlay
             eurToRub = 185.0;
             translations = cachedTranslations;
 
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
             string itemsUrl = BaseUrl + "/" + mode + "/items";
             string enUrl = BaseUrl + "/" + mode + "/items_en";
@@ -199,13 +196,13 @@ namespace TarkovOverlay
                 {
                     string ignoredEtag;
                     bool ignoredNotMod;
-                    return DownloadTextConditional(enUrl, null, out ignoredEtag, out ignoredNotMod);
+                    return Http.GetTextIfChanged(enUrl, null, out ignoredEtag, out ignoredNotMod);
                 });
             }
 
             string newEtag;
             bool notModified;
-            string itemsJson = DownloadTextConditional(itemsUrl, ifNoneMatchEtag, out newEtag, out notModified);
+            string itemsJson = Http.GetTextIfChanged(itemsUrl, ifNoneMatchEtag, out newEtag, out notModified);
             if (notModified)
             {
                 return null;
@@ -215,14 +212,12 @@ namespace TarkovOverlay
                 responseEtag = newEtag;
             }
 
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            serializer.MaxJsonLength = int.MaxValue;
 
             if (enTask != null)
             {
                 string enJson = enTask.GetAwaiter().GetResult();
                 translations = new Dictionary<string, string>(StringComparer.Ordinal);
-                Dictionary<string, object> enRoot = serializer.Deserialize<Dictionary<string, object>>(enJson);
+                Dictionary<string, object> enRoot = Json.ParseObject(enJson);
                 if (enRoot != null && enRoot.ContainsKey("data") && enRoot["data"] is Dictionary<string, object>)
                 {
                     Dictionary<string, object> enData = (Dictionary<string, object>)enRoot["data"];
@@ -238,7 +233,7 @@ namespace TarkovOverlay
             if (translations == null) translations = new Dictionary<string, string>(StringComparer.Ordinal);
 
             List<FleaItemResult> results = new List<FleaItemResult>(5000);
-            Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(itemsJson);
+            Dictionary<string, object> root = Json.ParseObject(itemsJson);
             if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>))
             {
                 return results;
@@ -405,48 +400,6 @@ namespace TarkovOverlay
             }
 
             return results;
-        }
-
-        private static string DownloadTextConditional(string url, string ifNoneMatchEtag, out string responseEtag, out bool notModified)
-        {
-            responseEtag = ifNoneMatchEtag;
-            notModified = false;
-
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/1.6";
-            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.Timeout = 20000;
-            req.ReadWriteTimeout = 20000;
-
-            if (!string.IsNullOrEmpty(ifNoneMatchEtag))
-            {
-                req.Headers.Add("If-None-Match", ifNoneMatchEtag);
-            }
-
-            try
-            {
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                {
-                    string etag = resp.Headers["ETag"];
-                    if (!string.IsNullOrEmpty(etag)) responseEtag = etag;
-                    using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                    {
-                        return reader.ReadToEnd();
-                    }
-                }
-            }
-            catch (WebException wex)
-            {
-                HttpWebResponse errResp = wex.Response as HttpWebResponse;
-                if (errResp != null && errResp.StatusCode == HttpStatusCode.NotModified)
-                {
-                    notModified = true;
-                    errResp.Close();
-                    return null;
-                }
-                throw;
-            }
         }
 
         // Community-documented Flea fee formula for a single item:
