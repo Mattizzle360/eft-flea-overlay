@@ -29,6 +29,10 @@ Install the .NET 10 SDK, then run `build.ps1` to produce `TarkovOverlay.exe`. Th
 - Flea and trader are compared **after the Flea listing fee** (base rate, without hideout or skill discounts). The tooltip shows the after-fee amount and how long ago tarkov.dev last saw the price.
 - The area around the cursor (860x220 px) is read only while Tarkov is the active window. It is held in memory and never saved, except with F9 (`%APPDATA%\TarkovFleaOverlay`).
 
+## Map layers
+
+`★ Tasks` and `Boss` start hidden; click them to show them. After a raid screenshot, possible PMC spawns 35-180 m away turn orange and the title shows the nearest one. These are fixed spawn points, not live players.
+
 ## Screenshots
 
 With `Del:ON`, new Tarkov screenshots are deleted after they are read, including ones taken in the menus. Files that were there before, and files with any other name, are left alone.

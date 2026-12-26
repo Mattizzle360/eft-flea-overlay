@@ -81,8 +81,8 @@ namespace TarkovOverlay
         private string _taskFilter = "all";           // "all", "quest_item", "pinned"
         private string _taskSearchQuery = "";
 
-        private bool _showTasksLayer = true;
-        private bool _showBossesLayer = true;
+        private bool _showTasksLayer; // Tasks and bosses start hidden to keep the map clear
+        private bool _showBossesLayer;
         private bool _showHazardsLayer = true;
 
         // Map view: _viewU/_viewV is the map point (0..1) shown in the middle, _zoom 1 = whole map
@@ -2574,9 +2574,10 @@ namespace TarkovOverlay
             }
 
             // 2. Task & Quest-Item Building Footprints + Smart Clustered Building Pins
-            if (_showTasksLayer && _activeMap.Tasks.Count > 0)
+            if ((_showTasksLayer || _selectedTask != null) && _activeMap.Tasks.Count > 0)
             {
-                List<MapTaskSpot> visibleTasks = GetVisibleTasksForMap();
+                // With the layer off, a task picked from the list is still shown
+                List<MapTaskSpot> visibleTasks = _showTasksLayer ? GetVisibleTasksForMap() : new List<MapTaskSpot> { _selectedTask };
                 bool focusSubset = (_pinnedTasks.Count > 0 && _taskFilter == "pinned") || !string.IsNullOrEmpty(_taskSearchQuery);
 
                 // Building/room footprint polygons underneath pins (skip >55m sector boxes unless selected/pinned)
