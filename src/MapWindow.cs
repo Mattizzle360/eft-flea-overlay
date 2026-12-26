@@ -2936,42 +2936,6 @@ namespace TarkovOverlay
                 }
             }
 
-            // 6. Raid Movement Breadcrumb Trail
-            if (hasPos && _raidTrail.Count > 1)
-            {
-                Polyline trailLine = new Polyline
-                {
-                    Stroke = BrushFromHex("#AA64D2FF"),
-                    StrokeThickness = 2.0,
-                    StrokeDashArray = new DoubleCollection { 2, 2 },
-                    IsHitTestVisible = false
-                };
-                for (int i = 0; i < _raidTrail.Count; i++)
-                {
-                    Point tp = toCanvas(_raidTrail[i].X, _raidTrail[i].Z);
-                    trailLine.Points.Add(tp);
-
-                    if (i < _raidTrail.Count - 1)
-                    {
-                        Ellipse prevDot = new Ellipse
-                        {
-                            Width = i == 0 ? 7 : 5,
-                            Height = i == 0 ? 7 : 5,
-                            Fill = i == 0 ? AppleCyanBrush : BrushFromHex("#AA64D2FF"),
-                            Stroke = Brushes.Black,
-                            StrokeThickness = 0.8,
-                            ToolTip = i == 0
-                                ? "Initial Spawn (" + _raidTrail[i].TimestampLocal.ToString("HH:mm:ss") + ")"
-                                : ("Previous Position (" + _raidTrail[i].TimestampLocal.ToString("HH:mm:ss") + ")")
-                        };
-                        Canvas.SetLeft(prevDot, tp.X - prevDot.Width * 0.5);
-                        Canvas.SetTop(prevDot, tp.Y - prevDot.Height * 0.5);
-                        _mapCanvas.Children.Add(prevDot);
-                    }
-                }
-                _mapCanvas.Children.Add(trailLine);
-            }
-
             // 7. Dashed Route Line to Selected Extract OR Selected Task Building
             if (hasPos && (_selectedExtract != null || _selectedTask != null))
             {
