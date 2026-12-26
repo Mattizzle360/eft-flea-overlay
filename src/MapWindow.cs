@@ -582,7 +582,7 @@ namespace TarkovOverlay
             _lastPinUtc = DateTime.UtcNow;
             _raidTrail.Add(loc);
             if (_raidTrail.Count > 40) _raidTrail.RemoveAt(0);
-            if (_zoom > 1.01) CenterOnPlayer(); // Keep a zoomed-in map on you
+            ZoomToPlayer();
 
             EnsureActiveMapImageLoaded();
             RebuildMapPopover();
@@ -1325,8 +1325,7 @@ namespace TarkovOverlay
             centerMe.Click += delegate
             {
                 if (!HasLivePositionOnActiveMap()) return;
-                _zoom = Math.Max(_zoom, 2.5);
-                CenterOnPlayer();
+                ZoomToPlayer();
                 RedrawMapCanvas();
             };
 
@@ -1362,6 +1361,15 @@ namespace TarkovOverlay
             return new Point(
                 _mapCanvas.ActualWidth * 0.5,
                 CanvasTopSafePad + Math.Max(40.0, _mapCanvas.ActualHeight - CanvasTopSafePad - CanvasBottomSafePad) * 0.5);
+        }
+
+        // Keeps your own zoom level if you are already zoomed in
+        private void ZoomToPlayer()
+        {
+            if (_activeMap == null) return;
+            _viewMapName = _activeMap.NormalizedName; // Otherwise the next redraw resets the view for a new map
+            if (_zoom < 1.5) _zoom = 3.8;
+            CenterOnPlayer();
         }
 
         private void CenterOnPlayer()

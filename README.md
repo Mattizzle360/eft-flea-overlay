@@ -46,7 +46,7 @@ With `Del:ON`, new Tarkov screenshots are deleted after they are read, including
 | **`F8`** | Turn the item price checker on / off (also the `Prices` button on the map; remembered) |
 | **Mouse wheel** or **`+` / `−`** | Zoom the map, up to 8x. The number between them returns to the whole map |
 | **Drag the map** | Move around while zoomed in. Drag the title in the top middle to move the window |
-| **`Me`** | Zoom to your last position |
+| **`Me`** | Zoom to your last position. This also happens by itself after each raid screenshot |
 | **Drag an edge or corner** | Resize the map window; the size is remembered. Double-click an edge for automatic size |
 | **`–`** | Minimize to the taskbar. A new screenshot or `F7` brings it back |
 | **`F9`** | Live OCR debug snapshot (`last_capture.png` + `debug.log`) |
