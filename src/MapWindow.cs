@@ -113,6 +113,7 @@ namespace TarkovOverlay
         private Grid _clippedContentHost;
         private Border _outerFrameBorder;
         private Canvas _mapCanvas;
+        private Border _topDragStrip;
 
         // Layer 1: Top-Center Dynamic Island Notch + Popover
         private Border _topNotchBorder;
@@ -765,6 +766,16 @@ namespace TarkovOverlay
             };
             _clippedContentHost.Children.Add(bottomScrim);
 
+            // The whole top strip moves the window; the chips and notch above it keep their buttons
+            _topDragStrip = new Border
+            {
+                Background = Brushes.Transparent,
+                Height = CanvasTopSafePad,
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            _topDragStrip.MouseLeftButtonDown += DragWindow;
+            _clippedContentHost.Children.Add(_topDragStrip);
+
             // Layer 2: Slim Floating Corner Chips (Top-Left + Top-Right)
             _clippedContentHost.Children.Add(BuildTopLeftChip());
             _clippedContentHost.Children.Add(BuildTopRightLayerRail());
@@ -1074,6 +1085,7 @@ namespace TarkovOverlay
             sp.Children.Add(_pricesBtn);
             RefreshPriceButton();
 
+            chip.MouseLeftButtonDown += DragWindow;
             chip.Child = sp;
             return chip;
         }
@@ -1159,8 +1171,16 @@ namespace TarkovOverlay
             hideBtn.Click += delegate { Hide(); };
             sp.Children.Add(hideBtn);
 
+            chip.MouseLeftButtonDown += DragWindow;
             chip.Child = sp;
             return chip;
+        }
+
+        private void DragWindow(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            e.Handled = true;
+            try { DragMove(); } catch (InvalidOperationException) { }
         }
 
         private UIElement BuildZoomChip()
