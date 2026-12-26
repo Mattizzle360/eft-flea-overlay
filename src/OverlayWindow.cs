@@ -723,6 +723,7 @@ namespace TarkovOverlay
                     ItemMatcher updatedMatcher = new ItemMatcher(refresh.Items);
                     if (_state.GameMode != mode) return;
                     _matcher = updatedMatcher;
+                    MemoryTrim.Schedule();
 
                     FleaItemResult updatedItem = FindItemById(refresh.Items, hoveredItemId);
                     Dispatcher.BeginInvoke(new Action(delegate
@@ -961,6 +962,7 @@ namespace TarkovOverlay
                 if (_state.GameMode != mode) return;
                 ItemMatcher matcher = new ItemMatcher(catalog);
                 _matcher = matcher;
+                MemoryTrim.Schedule();
 
                 UpdateTrayTooltip(string.Format("EFT Overlay ({0}) - {1} items (live sync)", label, matcher.SellableItemCount));
                 if (!forceRefresh)
@@ -993,6 +995,7 @@ namespace TarkovOverlay
                 if (maps != null && maps.Count > 0)
                 {
                     _mapWindow.SetMaps(maps);
+                    MemoryTrim.Schedule();
                     return;
                 }
                 await Task.Delay(30000);

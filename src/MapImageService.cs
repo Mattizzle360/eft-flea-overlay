@@ -295,6 +295,7 @@ namespace TarkovOverlay
                                 _memCache.Clear();
                                 _memCache[normalizedName] = loaded;
                             }
+                            MemoryTrim.Schedule();
                         }
                         return loaded;
                     }
