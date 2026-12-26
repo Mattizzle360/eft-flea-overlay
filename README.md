@@ -39,6 +39,10 @@ When the countdown before a raid starts, the overlay looks at the right side of 
 
 After a raid screenshot, a dotted green line leads from you to the closest extract shown. Pick another extract or a task for a route to that one.
 
+## Keys
+
+Open the drawer at the bottom of the map and choose `Keys` for every key used on that map: the room or building it opens, how far away it is after a raid screenshot, and the quests that use it. `Quest` means the quest needs the door it opens; `Find or hand in` means it wants the key itself. The app does not know which quests you have finished. Click a key to zoom to its door, and right-click the bottom left of the dock to clear it. The `Keys` button at the top right marks all locks on the map (purple = quest key).
+
 ## Screenshots
 
 With `Del:ON`, new Tarkov screenshots are deleted after they are read, including ones taken in the menus. Files that were there before, and files with any other name, are left alone.

@@ -74,9 +74,19 @@ namespace TarkovOverlay
         private List<ScreenshotLocation> _raidTrail = new List<ScreenshotLocation>();
 
         private MapExtractPoint _selectedExtract;
+        private MapKey _selectedKey;
+        private string _keyFilter = "all"; // "all" or "quest"
+        private string _keySearchQuery = "";
+        private bool _showKeysLayer;
+        private Button _layerKeysBtn;
+        private StackPanel _keyFilterPanel;
+        private Dictionary<string, Button> _keyFilterButtons = new Dictionary<string, Button>();
+        private Button _tabKeysBtn;
+        private TextBlock _tabKeysText;
+        private Border _tabKeysUnderline;
         private MapTaskSpot _selectedTask;
 
-        private string _activeBottomTab = "extracts"; // "extracts" or "tasks"
+        private string _activeBottomTab = "extracts"; // "extracts", "tasks" or "keys"
         private string _extractFilter = "pmc";        // "raid", "pmc", "scav", "all"
         private ExtractListMatch _raidExtracts;       // Read from the in-game list; null until then
         private TarkovMapData _raidExtractsMap;
@@ -512,6 +522,7 @@ namespace TarkovOverlay
 
                 if (changedMap)
                 {
+                    _selectedKey = null;
                     _selectedExtract = null;
                     _selectedTask = null;
                 }
@@ -608,6 +619,7 @@ namespace TarkovOverlay
             if (switchedMap)
             {
                 _raidTrail.Clear();
+                _selectedKey = null;
                 _selectedExtract = null;
                 _selectedTask = null;
                 AdaptWindowSizeForActiveMap(false);
@@ -649,6 +661,7 @@ namespace TarkovOverlay
             _liveRaidMapNormalizedName = _activeMap.NormalizedName;
             _mapLocked = true;
             _detectReason = "TEST PIN";
+            _selectedKey = null;
             _selectedExtract = null;
             _selectedTask = null;
             EnsureActiveMapImageLoaded();
@@ -1206,6 +1219,24 @@ namespace TarkovOverlay
             };
             sp.Children.Add(_layerHazardsBtn);
 
+            FrameworkElement keysDivider = CreateVerticalHairline(6);
+            sp.Children.Add(keysDivider);
+
+            _layerKeysBtn = CreateInlineTextButton("Keys", 10, FontWeights.SemiBold);
+            _layerKeysBtn.ToolTip = "Show every locked door and car (purple = quest key). The Keys list is in the bottom drawer";
+            _layerKeysBtn.Click += delegate
+            {
+                _showKeysLayer = !_showKeysLayer;
+                UpdateControlsAppearance();
+                RedrawMapCanvas();
+            };
+            sp.Children.Add(_layerKeysBtn);
+            SizeChanged += delegate
+            {
+                // In the narrowest windows this button would push "Tasks" under the title; the Keys list stays in the drawer
+                _layerKeysBtn.Visibility = keysDivider.Visibility = ActualWidth < 600 ? Visibility.Collapsed : Visibility.Visible;
+            };
+
             sp.Children.Add(CreateVerticalHairline(6));
 
             Button minimizeBtn = CreateInlineTextButton("–", 12, FontWeights.Bold);
@@ -1571,14 +1602,15 @@ namespace TarkovOverlay
             extractHalf.MouseLeave += delegate { extractHalf.Background = Brushes.Transparent; };
             extractHalf.MouseLeftButtonUp += delegate
             {
-                _activeBottomTab = "extracts";
+                _activeBottomTab = _selectedKey != null ? "keys" : "extracts";
                 SetSheetExpanded(true);
                 RefreshMapAndLists();
             };
             extractHalf.MouseRightButtonUp += delegate
             {
-                if (_selectedExtract != null)
+                if (_selectedExtract != null || _selectedKey != null)
                 {
+                    _selectedKey = null;
                     _selectedExtract = null;
                     RefreshMapAndLists();
                 }
@@ -1787,6 +1819,18 @@ namespace TarkovOverlay
             }
             sheetRight.Children.Add(_taskFilterPanel);
 
+            _keyFilterPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+            foreach (string which in new string[] { "all", "quest" })
+            {
+                string captured = which;
+                if (which == "quest") _keyFilterPanel.Children.Add(CreateInlineDot());
+                Button kb = CreateInlineTextButton(which == "all" ? "All" : "Quest keys", 10.5, FontWeights.SemiBold);
+                kb.Click += delegate { _keyFilter = captured; RefreshMapAndLists(); };
+                _keyFilterButtons[which] = kb;
+                _keyFilterPanel.Children.Add(kb);
+            }
+            sheetRight.Children.Add(_keyFilterPanel);
+
             sheetRight.Children.Add(CreateVerticalHairline(8));
 
             Button collapseBtn = CreateInlineTextButton("⌄", 15, FontWeights.Bold);
@@ -1817,6 +1861,15 @@ namespace TarkovOverlay
                 RefreshMapAndLists();
             };
             leftTabs.Children.Add(_tabTasksBtn);
+
+            _tabKeysBtn = CreateTabButton("Keys (0)", out _tabKeysText, out _tabKeysUnderline);
+            _tabKeysBtn.Margin = new Thickness(16, 0, 0, 0);
+            _tabKeysBtn.Click += delegate
+            {
+                _activeBottomTab = "keys";
+                RefreshMapAndLists();
+            };
+            leftTabs.Children.Add(_tabKeysBtn);
 
             sheetTopBar.Children.Add(leftTabs);
             Grid.SetRow(sheetTopBar, 0);
@@ -1876,7 +1929,9 @@ namespace TarkovOverlay
 
             _taskSearchBox.TextChanged += delegate
             {
-                _taskSearchQuery = (_taskSearchBox.Text ?? "").Trim();
+                string typed = (_taskSearchBox.Text ?? "").Trim();
+                if (_activeBottomTab == "keys") _keySearchQuery = typed;
+                else _taskSearchQuery = typed;
                 bool empty = string.IsNullOrEmpty(_taskSearchBox.Text);
                 _taskSearchPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
                 _taskSearchClearBtn.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
@@ -2045,6 +2100,7 @@ namespace TarkovOverlay
                     bool changed = (_activeMap == null || !string.Equals(_activeMap.NormalizedName, captured.NormalizedName, StringComparison.OrdinalIgnoreCase));
                     _activeMap = captured;
                     _mapLocked = true; // Selecting a map locks it so moving mid-raid stays on that map!
+                    _selectedKey = null;
                     _selectedExtract = null;
                     _selectedTask = null;
                     if (changed && !string.Equals(_liveRaidMapNormalizedName, captured.NormalizedName, StringComparison.OrdinalIgnoreCase))
@@ -2097,16 +2153,47 @@ namespace TarkovOverlay
                 _layerHazardsBtn.Foreground = _showHazardsLayer ? AppleOrangeBrush : TextOffBrush;
             }
 
+            if (_layerKeysBtn != null)
+            {
+                _layerKeysBtn.Foreground = _showKeysLayer ? AppleYellowBrush : TextOffBrush;
+            }
+
             bool onTasksTab = (_activeBottomTab == "tasks");
+            bool onKeysTab = (_activeBottomTab == "keys");
+            bool onExtractsTab = !onTasksTab && !onKeysTab;
+            if (_tabKeysText != null)
+            {
+                _tabKeysText.Text = string.Format("Keys ({0})", _activeMap != null ? _activeMap.Keys.Count : 0);
+                _tabKeysText.Foreground = onKeysTab ? TextPrimaryBrush : TextMutedBrush;
+                _tabKeysText.FontWeight = onKeysTab ? FontWeights.Bold : FontWeights.SemiBold;
+                _tabKeysUnderline.Background = onKeysTab ? AppleYellowBrush : Brushes.Transparent;
+            }
+            if (_keyFilterPanel != null) _keyFilterPanel.Visibility = onKeysTab ? Visibility.Visible : Visibility.Collapsed;
+            foreach (KeyValuePair<string, Button> kv in _keyFilterButtons)
+            {
+                bool active = kv.Key == _keyFilter;
+                kv.Value.Foreground = active ? AppleYellowBrush : TextMutedBrush;
+                kv.Value.FontWeight = active ? FontWeights.Bold : FontWeights.SemiBold;
+            }
+            if (_taskSearchBox != null && !onExtractsTab)
+            {
+                // Tasks and Keys share the search box, each with its own text
+                string query = onKeysTab ? _keySearchQuery : _taskSearchQuery;
+                if (_taskSearchBox.Text.Trim() != query) _taskSearchBox.Text = query;
+                _taskSearchPlaceholder.Text = onKeysTab
+                    ? "Search keys, rooms, or quests (e.g. dorm, office, pharmacist)..."
+                    : "Search tasks, quest items, or buildings (e.g. dorms, watch, mole, gas)...";
+                _taskSearchBox.ToolTip = null;
+            }
             int taskCount = (_activeMap != null) ? _activeMap.Tasks.Count : 0;
             int exCount = (_activeMap != null) ? _activeMap.Extracts.Count : 0;
 
             if (_tabExtractsText != null)
             {
                 _tabExtractsText.Text = string.Format("Extracts ({0})", exCount);
-                _tabExtractsText.Foreground = !onTasksTab ? TextPrimaryBrush : TextMutedBrush;
-                _tabExtractsText.FontWeight = !onTasksTab ? FontWeights.Bold : FontWeights.SemiBold;
-                _tabExtractsUnderline.Background = !onTasksTab ? AppleYellowBrush : Brushes.Transparent;
+                _tabExtractsText.Foreground = onExtractsTab ? TextPrimaryBrush : TextMutedBrush;
+                _tabExtractsText.FontWeight = onExtractsTab ? FontWeights.Bold : FontWeights.SemiBold;
+                _tabExtractsUnderline.Background = onExtractsTab ? AppleYellowBrush : Brushes.Transparent;
             }
             if (_tabTasksText != null)
             {
@@ -2116,9 +2203,9 @@ namespace TarkovOverlay
                 _tabTasksUnderline.Background = onTasksTab ? ApplePurpleBrush : Brushes.Transparent;
             }
 
-            if (_extractFilterPanel != null) _extractFilterPanel.Visibility = !onTasksTab ? Visibility.Visible : Visibility.Collapsed;
+            if (_extractFilterPanel != null) _extractFilterPanel.Visibility = onExtractsTab ? Visibility.Visible : Visibility.Collapsed;
             if (_taskFilterPanel != null) _taskFilterPanel.Visibility = onTasksTab ? Visibility.Visible : Visibility.Collapsed;
-            if (_taskSearchContainer != null) _taskSearchContainer.Visibility = onTasksTab ? Visibility.Visible : Visibility.Collapsed;
+            if (_taskSearchContainer != null) _taskSearchContainer.Visibility = !onExtractsTab ? Visibility.Visible : Visibility.Collapsed;
 
             foreach (KeyValuePair<string, Button> kv in _extractFilterButtons)
             {
@@ -2165,7 +2252,7 @@ namespace TarkovOverlay
 
             bool onLiveMap = IsViewingLiveRaidMap();
             bool hasPos = HasLivePositionOnActiveMap();
-            bool hasRoute = (_selectedExtract != null || _selectedTask != null);
+            bool hasRoute = (_selectedExtract != null || _selectedTask != null || _selectedKey != null);
 
             if (_mapDropdownLabel != null)
             {
@@ -2350,7 +2437,15 @@ namespace TarkovOverlay
             MapExtractPoint displayEx = _selectedExtract;
             if (displayEx == null && extracts.Count > 0) displayEx = extracts[0];
 
-            if (displayEx != null)
+            if (_selectedKey != null)
+            {
+                _compactExtractDot.Fill = _selectedKey.IsQuestKey ? ApplePurpleBrush : AppleYellowBrush;
+                _compactExtractTitle.Text = _selectedKey.Name;
+                _compactExtractDist.Text = hasPos ? LockDirectionText(ClosestLock(_selectedKey)) : "";
+                _compactExtractDist.Foreground = AppleYellowBrush;
+                _compactExtractSub.Text = _selectedKey.IsQuestKey ? _selectedKey.QuestText : "Not a quest key · " + _selectedKey.Description;
+            }
+            else if (displayEx != null)
             {
                 bool isRouted = (_selectedExtract == displayEx);
                 SolidColorBrush factionBrush = displayEx.Faction == "pmc"
@@ -2744,6 +2839,7 @@ namespace TarkovOverlay
                     pin.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
                     {
                         e.Handled = true;
+                        _selectedKey = null;
                         _selectedExtract = null;
                         _selectedTask = capturedCluster.Spots[0];
                         _activeBottomTab = "tasks";
@@ -2901,6 +2997,7 @@ namespace TarkovOverlay
                 {
                     e.Handled = true;
                     _selectedTask = null;
+                    _selectedKey = null;
                     _selectedExtract = capturedEx;
                     _activeBottomTab = "extracts";
                     RefreshMapAndLists();
@@ -2936,14 +3033,18 @@ namespace TarkovOverlay
                 }
             }
 
-            // 7. Dashed Route Line to Selected Extract OR Selected Task Building
-            if (hasPos && (_selectedExtract != null || _selectedTask != null))
+            // 6. Locked doors and cars
+            DrawKeyLocks(toCanvas, cw, ch, topPad, bottomPad);
+
+            // 7. Dashed Route Line to Selected Extract, Task Building or Key
+            if (hasPos && (_selectedExtract != null || _selectedTask != null || _selectedKey != null))
             {
                 Point pYou = toCanvas(_lastLocation.X, _lastLocation.Z);
-                Point pDst = _selectedExtract != null
+                MapLock keyLock = _selectedKey != null ? ClosestLock(_selectedKey) : null;
+                Point pDst = keyLock != null ? toCanvas(keyLock.X, keyLock.Z) : _selectedExtract != null
                     ? toCanvas(_selectedExtract.X, _selectedExtract.Z)
                     : toCanvas(_selectedTask.X, _selectedTask.Z);
-                SolidColorBrush routeColor = (_selectedExtract != null)
+                SolidColorBrush routeColor = (_selectedExtract != null || keyLock != null)
                     ? AppleYellowBrush
                     : (_selectedTask.Kind == "quest_item" ? AppleYellowBrush : ApplePurpleBrush);
 
@@ -3167,9 +3268,208 @@ namespace TarkovOverlay
             {
                 RebuildTaskList();
             }
+            else if (_activeBottomTab == "keys")
+            {
+                RebuildKeyList();
+            }
             else
             {
                 RebuildExtractList();
+            }
+        }
+
+        // ==================== KEYS ====================
+
+        private List<MapKey> GetFilteredKeys()
+        {
+            List<MapKey> list = new List<MapKey>();
+            if (_activeMap == null) return list;
+            foreach (MapKey k in _activeMap.Keys)
+            {
+                if (_keyFilter == "quest" && !k.IsQuestKey) continue;
+                if (_keySearchQuery.Length > 0 &&
+                    (k.Name + " " + k.ShortName + " " + k.Description + " " + k.QuestText).IndexOf(_keySearchQuery, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                list.Add(k);
+            }
+
+            bool hasPos = HasLivePositionOnActiveMap();
+            list.Sort(delegate(MapKey a, MapKey b)
+            {
+                int c = hasPos ? LockDistance(ClosestLock(a)).CompareTo(LockDistance(ClosestLock(b))) : 0;
+                return c != 0 ? c : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
+        }
+
+        private double LockDistance(MapLock l)
+        {
+            return Dist2D(_lastLocation.X, _lastLocation.Z, l.X, l.Z);
+        }
+
+        // The first one while your position is unknown
+        private MapLock ClosestLock(MapKey key)
+        {
+            MapLock best = key.Locks[0];
+            if (!HasLivePositionOnActiveMap()) return best;
+            foreach (MapLock l in key.Locks)
+            {
+                if (LockDistance(l) < LockDistance(best)) best = l;
+            }
+            return best;
+        }
+
+        private string LockDirectionText(MapLock l)
+        {
+            double up = l.Y - _lastLocation.Y;
+            return string.Format("{0:0}m {1}{2}", LockDistance(l),
+                BearingToCardinal(BearingBetween(_activeMap, _lastLocation.X, _lastLocation.Z, l.X, l.Z)),
+                Math.Abs(up) < 2.5 ? "" : string.Format(" · {0:0}m {1}", Math.Abs(up), up > 0 ? "up" : "down"));
+        }
+
+        private void SelectKey(MapKey key, bool zoomToLock)
+        {
+            _selectedExtract = null;
+            _selectedTask = null;
+            _selectedKey = key;
+            MapVisualMeta meta = MapImageService.GetMeta(_activeMap.NormalizedName);
+            if (zoomToLock && meta != null)
+            {
+                MapLock l = ClosestLock(key);
+                _viewMapName = _activeMap.NormalizedName;
+                if (_zoom < 5) _zoom = 5;
+                meta.WorldToImageUV(l.X, l.Z, out _viewU, out _viewV);
+            }
+            RefreshMapAndLists();
+        }
+
+        private void DrawKeyLocks(Func<double, double, Point> toCanvas, double cw, double ch, double topPad, double bottomPad)
+        {
+            bool showAll = _showKeysLayer || (_isSheetExpanded && _activeBottomTab == "keys");
+            List<MapKey> keys = showAll ? GetFilteredKeys() : new List<MapKey>();
+            if (_selectedKey != null)
+            {
+                keys.Remove(_selectedKey);
+                keys.Add(_selectedKey); // Last, so it is on top
+            }
+            foreach (MapKey key in keys)
+            {
+                MapKey captured = key;
+                bool isSel = key == _selectedKey;
+                SolidColorBrush color = key.IsQuestKey ? ApplePurpleBrush : AppleYellowBrush;
+                foreach (MapLock l in key.Locks)
+                {
+                    Point p = toCanvas(l.X, l.Z);
+                    if (p.X < -30 || p.X > cw + 30 || p.Y < -30 || p.Y > ch + 30) continue;
+                    double size = isSel ? 12 : 8;
+                    Rectangle mark = new Rectangle
+                    {
+                        Width = size,
+                        Height = size,
+                        RadiusX = 2,
+                        RadiusY = 2,
+                        Fill = color,
+                        Stroke = isSel ? Brushes.White : Brushes.Black,
+                        StrokeThickness = isSel ? 1.8 : 1.2,
+                        Cursor = Cursors.Hand,
+                        ToolTip = key.Name + (l.IsTrunk ? " (car trunk)" : "") + (key.IsQuestKey ? "\n" + key.QuestText : "")
+                    };
+                    mark.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+                    {
+                        e.Handled = true;
+                        _activeBottomTab = "keys";
+                        SelectKey(captured, false);
+                    };
+                    Canvas.SetLeft(mark, p.X - size * 0.5);
+                    Canvas.SetTop(mark, p.Y - size * 0.5);
+                    _mapCanvas.Children.Add(mark);
+
+                    if (!isSel) continue;
+                    Border label = new Border
+                    {
+                        Background = BrushFromHex("#EC000000"),
+                        BorderBrush = color,
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(5),
+                        Padding = new Thickness(4.5, 1, 4.5, 1),
+                        IsHitTestVisible = false,
+                        Child = new TextBlock { Text = key.Name, FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White }
+                    };
+                    label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    Canvas.SetLeft(label, Math.Max(10, Math.Min(cw - label.DesiredSize.Width - 10, p.X + 10)));
+                    Canvas.SetTop(label, Math.Max(topPad + 2, Math.Min(ch - bottomPad - 18, p.Y - 9)));
+                    _mapCanvas.Children.Add(label);
+                }
+            }
+        }
+
+        private void RebuildKeyList()
+        {
+            List<MapKey> keys = GetFilteredKeys();
+            if (keys.Count == 0)
+            {
+                _bottomListPanel.Children.Add(new TextBlock
+                {
+                    Text = _activeMap.Keys.Count == 0 ? "No key data for " + _activeMap.Name + "." : "No matching keys on " + _activeMap.Name + ".",
+                    FontSize = 11.5,
+                    Foreground = TextSecondaryBrush,
+                    Margin = new Thickness(8, 12, 8, 8)
+                });
+                return;
+            }
+
+            bool hasPos = HasLivePositionOnActiveMap();
+            foreach (MapKey key in keys)
+            {
+                MapKey captured = key;
+                Brush restBg = key == _selectedKey ? BgRowSelectedYellowBrush : Brushes.Transparent;
+                Border row = new Border
+                {
+                    Background = restBg,
+                    BorderBrush = RowHairlineBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Cursor = Cursors.Hand
+                };
+                row.MouseEnter += delegate { row.Background = BgRowHoverBrush; };
+                row.MouseLeave += delegate { row.Background = restBg; };
+                row.MouseLeftButtonUp += delegate
+                {
+                    SetSheetExpanded(false);
+                    SelectKey(captured, true);
+                };
+
+                StackPanel stack = new StackPanel();
+                DockPanel top = new DockPanel();
+                if (hasPos)
+                {
+                    TextBlock right = new TextBlock
+                    {
+                        Text = LockDirectionText(ClosestLock(key)),
+                        FontSize = 11,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = TextSecondaryBrush,
+                        Margin = new Thickness(12, 0, 0, 0)
+                    };
+                    DockPanel.SetDock(right, Dock.Right);
+                    top.Children.Add(right);
+                }
+                TextBlock title = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis };
+                title.Inlines.Add(key.Name);
+                if (key.IsQuestKey) title.Inlines.Add(new System.Windows.Documents.Run("  QUEST") { FontSize = 9.5, Foreground = ApplePurpleBrush });
+                if (key.Locks[0].IsTrunk) title.Inlines.Add(new System.Windows.Documents.Run("  CAR TRUNK") { FontSize = 9.5, Foreground = TextMutedBrush });
+                if (key.Locks.Count > 1) title.Inlines.Add(new System.Windows.Documents.Run("  " + key.Locks.Count + " LOCKS") { FontSize = 9.5, Foreground = TextMutedBrush });
+                top.Children.Add(title);
+                stack.Children.Add(top);
+                if (key.Description.Length > 0)
+                {
+                    stack.Children.Add(new TextBlock { Text = key.Description, FontSize = 10.5, Foreground = TextSecondaryBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+                }
+                if (key.IsQuestKey)
+                {
+                    stack.Children.Add(new TextBlock { Text = key.QuestText, FontSize = 10.5, Foreground = ApplePurpleBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+                }
+                row.Child = stack;
+                _bottomListPanel.Children.Add(row);
             }
         }
 
@@ -3214,6 +3514,7 @@ namespace TarkovOverlay
                 row.MouseLeftButtonUp += delegate
                 {
                     _selectedTask = null;
+                    _selectedKey = null;
                     _selectedExtract = captured;
                     SetSheetExpanded(false);
                     RefreshMapAndLists();
@@ -3327,6 +3628,7 @@ namespace TarkovOverlay
                 row.MouseLeave += delegate { row.Background = capturedRestBg; };
                 row.MouseLeftButtonUp += delegate
                 {
+                    _selectedKey = null;
                     _selectedExtract = null;
                     _selectedTask = captured;
                     SetSheetExpanded(false);
