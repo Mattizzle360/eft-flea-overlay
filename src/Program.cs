@@ -22,6 +22,12 @@ namespace TarkovOverlay
                 try { NativeMethods.SetProcessDPIAware(); } catch { }
             }
 
+            // The API uses '.' decimals; without this, comma-decimal Windows regions read 12.5 as 125
+            System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+            Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+
+            bool showMap = args != null && Array.IndexOf(args, "--show-map") >= 0;
+
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "EFT_Flea_Cursor_Overlay_SingleInstance_v2", out createdNew))
             {
@@ -39,7 +45,7 @@ namespace TarkovOverlay
                 {
                     Application app = new Application();
                     app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-                    OverlayWindow window = new OverlayWindow();
+                    OverlayWindow window = new OverlayWindow(showMap);
                     app.Run(window);
                 }
                 catch (Exception ex)

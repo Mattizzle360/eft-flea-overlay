@@ -11,12 +11,23 @@ A lightweight, **100% external** Apple Dynamic Island–styled Windows companion
 
 > **100% External / Zero Game Attachment:** Never attaches to Escape from Tarkov, never opens its process, never reads memory, never hooks DirectX, and never modifies game files. Set Tarkov Display Mode to **Borderless**.
 
+> **Use at your own risk:** external does not mean approved. Battlestate Games has not said that OCR or map-position tools are allowed.
+
+## Build an exe (optional)
+
+Run `build.ps1` to produce `TarkovOverlay.exe`. Start it with `--show-map` to open the map on Monitor 2 right away.
+
 ## Quick Start
 
 1. Set Escape from Tarkov to **Borderless** (`Settings -> Graphics -> Screen Mode`).
 2. Double-click **EFT Flea Overlay** on your Desktop (or `Launch-Overlay.bat`).
 3. **Price Check:** Hover any item in your stash or in-raid — the Dynamic Island capsule pops up above your cursor (refreshes live via HTTP ETag on every re-hover) and disappears automatically when you move off.
 4. **Where Did I Spawn?:** Press **`PrintScreen`** in-raid — the Spawn & Extract Map pops up automatically on your **2nd monitor** showing where you are, which way you're facing, nearby PMC spawns, and clickable extract routes.
+
+## How prices and scanning work
+
+- Flea and trader are compared **after the Flea listing fee** (base rate, without hideout or skill discounts). The tooltip shows the after-fee amount and how long ago tarkov.dev last saw the price.
+- The area around the cursor (860x220 px) is read only while Tarkov is the active window. It is held in memory and never saved, except with F9 (`%APPDATA%\TarkovFleaOverlay`).
 
 ## Controls
 

@@ -52,6 +52,15 @@ namespace TarkovOverlay
             }
         }
 
+        // Flea listing fee for one unit at FleaSellPrice (filled in by TarkovApiService; base rate, no hideout/skill discount)
+        public int FleaFeeRub { get; set; }
+
+        // What actually lands in your stash after paying the listing fee. Can be negative on badly overpriced junk.
+        public int FleaNetPrice
+        {
+            get { return FleaSellPrice - FleaFeeRub; }
+        }
+
         public bool IsLiveFleaOffer
         {
             get { return !IsFleaBanned && LastLowPrice > 0; }
@@ -101,7 +110,7 @@ namespace TarkovOverlay
 
         public int HighestSellPrice
         {
-            get { return Math.Max(FleaSellPrice, EffectiveBestTraderPriceRub); }
+            get { return Math.Max(0, Math.Max(HasFleaPrice ? FleaNetPrice : 0, EffectiveBestTraderPriceRub)); }
         }
 
         public int BestPricePerSlot
@@ -115,7 +124,7 @@ namespace TarkovOverlay
             {
                 if (!HasTraderPrice) return false;
                 if (!HasFleaPrice) return true;
-                return EffectiveBestTraderPriceRub >= FleaSellPrice;
+                return EffectiveBestTraderPriceRub >= FleaNetPrice;
             }
         }
     }

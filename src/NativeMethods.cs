@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace TarkovOverlay
 {
@@ -72,6 +73,28 @@ namespace TarkovOverlay
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int maxCount);
+
+        // Window title + class only: never opens or queries the game process.
+        public static bool IsTarkovForeground()
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return false;
+            StringBuilder cls = new StringBuilder(64);
+            GetClassName(hwnd, cls, cls.Capacity);
+            if (!string.Equals(cls.ToString(), "UnityWndClass", StringComparison.Ordinal)) return false;
+            StringBuilder title = new StringBuilder(128);
+            GetWindowText(hwnd, title, title.Capacity);
+            return string.Equals(title.ToString().Replace(" ", ""), "EscapeFromTarkov", StringComparison.OrdinalIgnoreCase);
+        }
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

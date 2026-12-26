@@ -344,7 +344,12 @@ namespace TarkovOverlay
 
             if (meta.IsTileMap)
             {
-                BuildAndSaveTileMap(meta, cachePath);
+                // An incomplete map is shown for this session only, so the next launch downloads it again
+                string partialPath = cachePath + ".partial.png";
+                if (!BuildAndSaveTileMap(meta, cachePath, partialPath))
+                {
+                    return File.Exists(partialPath) ? LoadFrozenBitmapFromFile(partialPath) : null;
+                }
             }
             else if (!string.IsNullOrEmpty(meta.SvgUrl))
             {
@@ -354,7 +359,7 @@ namespace TarkovOverlay
             return File.Exists(cachePath) ? LoadFrozenBitmapFromFile(cachePath) : null;
         }
 
-        private static void BuildAndSaveTileMap(MapVisualMeta meta, string outPath)
+        private static bool BuildAndSaveTileMap(MapVisualMeta meta, string outPath, string partialPath)
         {
             int z = meta.TileZoom;
             int minTx = Math.Max(0, (int)Math.Floor(meta.CropLeft / 256.0));
@@ -408,13 +413,17 @@ namespace TarkovOverlay
                     catch { }
                 }
 
+                bool complete = successCount == tasks.Count;
                 if (successCount > 0)
                 {
-                    string tmp = outPath + ".tmp";
+                    string finalPath = complete ? outPath : partialPath;
+                    string tmp = finalPath + ".tmp";
                     canvas.Save(tmp, Drawing.Imaging.ImageFormat.Png);
-                    if (File.Exists(outPath)) File.Delete(outPath);
-                    File.Move(tmp, outPath);
+                    if (File.Exists(finalPath)) File.Delete(finalPath);
+                    File.Move(tmp, finalPath);
                 }
+                if (complete && File.Exists(partialPath)) File.Delete(partialPath);
+                return complete;
             }
         }
 
@@ -426,6 +435,17 @@ namespace TarkovOverlay
         }
 
         private static TileResult DownloadTile(string url, int tx, int ty)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                TileResult r = TryDownloadTile(url, tx, ty);
+                if (r != null) return r;
+                System.Threading.Thread.Sleep(500);
+            }
+            return TryDownloadTile(url, tx, ty);
+        }
+
+        private static TileResult TryDownloadTile(string url, int tx, int ty)
         {
             try
             {

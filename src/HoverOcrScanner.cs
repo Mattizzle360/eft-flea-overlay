@@ -22,6 +22,8 @@ namespace TarkovOverlay
     public class ScanCaptureResult
     {
         public Rectangle CaptureRect;
+        public long PixelHash;
+        public bool Unchanged; // Same pixels as the previous scan, so OCR was skipped
         public List<OcrTextSegment> RawPassSegments = new List<OcrTextSegment>();
         public List<OcrTextSegment> ContrastPassSegments = new List<OcrTextSegment>();
 
@@ -83,7 +85,32 @@ namespace TarkovOverlay
             return raw;
         }
 
-        public ScanCaptureResult CaptureAndReadNearCursor(int cursorX, int cursorY, string saveDebugPngPath)
+        private static long HashPixels(Bitmap bmp)
+        {
+            BitmapData data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                long[] px = new long[Math.Abs(data.Stride) * bmp.Height / 8];
+                Marshal.Copy(data.Scan0, px, 0, px.Length);
+                long h = 1469598103934665603L;
+                unchecked
+                {
+                    for (int i = 0; i < px.Length; i++)
+                    {
+                        h = (h ^ px[i]) * 1099511628211L;
+                        h ^= (long)((ulong)h >> 32);
+                    }
+                }
+                return h == 0 ? 1 : h;
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+        }
+
+        // Pass previousHash = 0 to always run OCR.
+        public ScanCaptureResult CaptureAndReadNearCursor(int cursorX, int cursorY, string saveDebugPngPath, long previousHash)
         {
             ScanCaptureResult res = new ScanCaptureResult();
             if (_engine == null) return res;
@@ -95,6 +122,13 @@ namespace TarkovOverlay
                 if (!string.IsNullOrEmpty(saveDebugPngPath))
                 {
                     try { raw.Save(saveDebugPngPath, ImageFormat.Png); } catch { }
+                }
+
+                res.PixelHash = HashPixels(raw);
+                if (previousHash != 0 && res.PixelHash == previousHash)
+                {
+                    res.Unchanged = true;
+                    return res;
                 }
 
                 double relCursorX = cursorX - rect.Left;

@@ -393,8 +393,9 @@ namespace TarkovOverlay
                 double minAllowedH = Math.Min(680.0, maxAllowedH);
                 double desiredH = Math.Max(minAllowedH, Math.Min(maxAllowedH, Math.Round(idealTotalH)));
 
-                if (Math.Abs(Width - desiredW) > 1.5) Width = desiredW;
-                if (Math.Abs(Height - desiredH) > 1.5) Height = desiredH;
+                // A new window's size is NaN, which would make Left/Top NaN and open it on the main monitor
+                if (double.IsNaN(Width) || Math.Abs(Width - desiredW) > 1.5) Width = desiredW;
+                if (double.IsNaN(Height) || Math.Abs(Height - desiredH) > 1.5) Height = desiredH;
 
                 if (recenterOnTargetMonitor || !_hasPositionedOnce)
                 {
@@ -447,6 +448,12 @@ namespace TarkovOverlay
             EnsureActiveMapImageLoaded();
             UpdateClipGeometry();
             RedrawMapCanvas();
+        }
+
+        public void ShowWhenReady()
+        {
+            if (_activeMap != null) ShowWithoutStealingFocus();
+            else _pendingShowOnMapsLoaded = true;
         }
 
         public void ToggleVisible()

@@ -149,20 +149,21 @@ namespace TarkovOverlay
             { "PmcBot", "Raiders" }
         };
 
-        private static List<TarkovMapData> _cachedMaps;
+        private static readonly Dictionary<string, List<TarkovMapData>> _cachedMaps = new Dictionary<string, List<TarkovMapData>>();
         private static readonly object _lock = new object();
 
         public static Task<List<TarkovMapData>> LoadMapsAsync(string gameMode)
         {
+            string mode = string.Equals(gameMode, "pve", StringComparison.OrdinalIgnoreCase) ? "pve" : "regular";
             lock (_lock)
             {
-                if (_cachedMaps != null && _cachedMaps.Count > 0)
+                List<TarkovMapData> cached;
+                if (_cachedMaps.TryGetValue(mode, out cached) && cached.Count > 0)
                 {
-                    return Task.FromResult(_cachedMaps);
+                    return Task.FromResult(cached);
                 }
             }
 
-            string mode = string.Equals(gameMode, "pve", StringComparison.OrdinalIgnoreCase) ? "pve" : "regular";
             return Task.Run(delegate
             {
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
@@ -427,7 +428,7 @@ namespace TarkovOverlay
 
                 lock (_lock)
                 {
-                    _cachedMaps = result;
+                    _cachedMaps[mode] = result;
                 }
                 return result;
             });

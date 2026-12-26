@@ -31,6 +31,7 @@ $argsList = @(
     '/nologo',
     '/target:winexe',
     '/optimize+',
+    "/win32icon:$(Join-Path $root 'icon.ico')",
     "/out:$outExe",
     "/r:$(Join-Path $refDir 'System.Runtime.dll')",
     "/r:$(Join-Path $refDir 'System.Runtime.WindowsRuntime.dll')",
