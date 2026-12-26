@@ -29,6 +29,10 @@ Install the .NET 10 SDK, then run `build.ps1` to produce `TarkovOverlay.exe`. Th
 - Flea and trader are compared **after the Flea listing fee** (base rate, without hideout or skill discounts). The tooltip shows the after-fee amount and how long ago tarkov.dev last saw the price.
 - The area around the cursor (860x220 px) is read only while Tarkov is the active window. It is held in memory and never saved, except with F9 (`%APPDATA%\TarkovFleaOverlay`).
 
+## Screenshots
+
+With `Del:ON`, new Tarkov screenshots are deleted after they are read, including ones taken in the menus. Files that were there before, and files with any other name, are left alone.
+
 ## Controls
 
 | Hotkey | Action |
@@ -39,6 +43,7 @@ Install the .NET 10 SDK, then run `build.ps1` to produce `TarkovOverlay.exe`. Th
 | **Mouse wheel** or **`+` / `−`** | Zoom the map, up to 8x. The number between them returns to the whole map |
 | **Drag the map** | Move around while zoomed in. Drag the title in the top middle to move the window |
 | **`Me`** | Zoom to your last position |
+| **Drag an edge or corner** | Resize the map window; the size is remembered. Double-click an edge for automatic size |
 | **`–`** | Minimize to the taskbar. A new screenshot or `F7` brings it back |
 | **`F9`** | Live OCR debug snapshot (`last_capture.png` + `debug.log`) |
 | **`F10`** | Scan open **Gun Inspect window** and total **Mechanic's price for the gun + all visible attached mods** |

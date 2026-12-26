@@ -25,6 +25,9 @@ namespace TarkovOverlay
             @"_(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)_(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)_",
             RegexOptions.Compiled);
 
+        // Exact name of a screenshot taken outside a raid, e.g. "2026-12-26[15-33] (0).png"
+        private static readonly Regex MenuShotRegex = new Regex(@"^\d{4}-\d{2}-\d{2}\[\d{2}-\d{2}\] \(\d+\)\.png$", RegexOptions.Compiled);
+
         private readonly List<string> _candidateDirs = new List<string>();
         private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
         private readonly HashSet<string> _attachedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -135,7 +138,11 @@ namespace TarkovOverlay
             }
 
             ScreenshotLocation loc = ParseFilename(fullPath);
-            if (loc == null) return;
+            if (loc == null)
+            {
+                if (AutoDeleteAfterRead && MenuShotRegex.IsMatch(Path.GetFileName(fullPath))) DeleteSoon(fullPath);
+                return;
+            }
 
             Action<ScreenshotLocation> handler = LocationDetected;
             if (handler != null)
@@ -145,13 +152,27 @@ namespace TarkovOverlay
 
             if (AutoDeleteAfterRead)
             {
-                string pathToDelete = fullPath;
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    Thread.Sleep(600);
-                    try { if (File.Exists(pathToDelete)) File.Delete(pathToDelete); } catch { }
-                });
+                DeleteSoon(fullPath);
             }
+        }
+
+        private void DeleteSoon(string path)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    Thread.Sleep(600); // Tarkov may still be writing the file
+                    try
+                    {
+                        File.Delete(path);
+                        // Tarkov can reuse the name within the same minute
+                        lock (_seenFiles) _seenFiles.Remove(path);
+                        return;
+                    }
+                    catch { }
+                }
+            });
         }
 
         public static ScreenshotLocation ParseFilename(string filePath)

@@ -114,6 +114,10 @@ namespace TarkovOverlay
         private Border _outerFrameBorder;
         private Canvas _mapCanvas;
         private Border _topDragStrip;
+        private Grid _rootShell;
+        private Grid _resizeGrips;
+        private const double MinMapWidth = 480.0;
+        private const double MinMapHeight = 340.0;
 
         // Layer 1: Top-Center Dynamic Island Notch + Popover
         private Border _topNotchBorder;
@@ -221,6 +225,7 @@ namespace TarkovOverlay
 
             SizeChanged += delegate
             {
+                UpdateUiScale();
                 UpdateClipGeometry();
                 RedrawMapCanvas();
             };
@@ -407,6 +412,12 @@ namespace TarkovOverlay
                 double minAllowedH = Math.Min(680.0, maxAllowedH);
                 double desiredH = Math.Max(minAllowedH, Math.Min(maxAllowedH, Math.Round(idealTotalH)));
 
+                if (_state.MapWidth > 0 && _state.MapHeight > 0)
+                {
+                    desiredW = Math.Min(waW, Math.Max(MinMapWidth, _state.MapWidth));
+                    desiredH = Math.Min(waH, Math.Max(MinMapHeight, _state.MapHeight));
+                }
+
                 // A new window's size is NaN, which would make Left/Top NaN and open it on the main monitor
                 if (double.IsNaN(Width) || Math.Abs(Width - desiredW) > 1.5) Width = desiredW;
                 if (double.IsNaN(Height) || Math.Abs(Height - desiredH) > 1.5) Height = desiredH;
@@ -499,13 +510,15 @@ namespace TarkovOverlay
 
                 if (changedMap)
                 {
-                    _lastLocation = null;
-                    _lastPinUtc = null;
-                    _raidTrail.Clear();
                     _selectedExtract = null;
                     _selectedTask = null;
                 }
             }
+
+            // Every call is a new raid, so pins from the last one go even if the map is the same
+            _lastLocation = null;
+            _lastPinUtc = null;
+            _raidTrail.Clear();
 
             EnsureActiveMapImageLoaded();
             if (changedMap) AdaptWindowSizeForActiveMap(false);
@@ -717,6 +730,7 @@ namespace TarkovOverlay
                 _panArmed = true;
                 _panLast = e.GetPosition(_mapCanvas);
             };
+            _mapCanvas.SizeChanged += delegate { QueueRedraw(); };
             _mapCanvas.MouseMove += OnMapMouseMove;
             _mapCanvas.MouseLeftButtonUp += delegate { EndPan(); };
             _mapCanvas.LostMouseCapture += delegate { EndPan(); };
@@ -810,6 +824,10 @@ namespace TarkovOverlay
             };
             rootShell.Children.Add(_outerFrameBorder);
 
+            _resizeGrips = BuildResizeGrips();
+            rootShell.Children.Add(_resizeGrips);
+
+            _rootShell = rootShell;
             Content = rootShell;
         }
 
@@ -1061,7 +1079,7 @@ namespace TarkovOverlay
 
             _autoDeleteBtn = CreateInlineTextButton(_state.AutoDeleteScreenshots ? "Del:ON" : "Del:OFF", 10, FontWeights.SemiBold);
             _autoDeleteBtn.Foreground = _state.AutoDeleteScreenshots ? AppleYellowBrush : TextSecondaryBrush;
-            _autoDeleteBtn.ToolTip = "Automatically delete temporary Tarkov screenshot PNGs after pinning your position";
+            _autoDeleteBtn.ToolTip = "Delete new Tarkov screenshots after reading them, including ones taken in the menus";
             _autoDeleteBtn.Click += delegate
             {
                 _state.AutoDeleteScreenshots = !_state.AutoDeleteScreenshots;
@@ -1174,6 +1192,93 @@ namespace TarkovOverlay
             chip.MouseLeftButtonDown += DragWindow;
             chip.Child = sp;
             return chip;
+        }
+
+        // Below this size the buttons would overlap, so everything shrinks together instead
+        private void UpdateUiScale()
+        {
+            if (_rootShell == null) return;
+            double k = Math.Min(1.0, Math.Min(ActualWidth / 820.0, ActualHeight / 480.0));
+            ScaleTransform current = _rootShell.LayoutTransform as ScaleTransform;
+            if (k <= 0 || Math.Abs((current != null ? current.ScaleX : 1.0) - k) < 0.001) return;
+            _rootShell.LayoutTransform = new ScaleTransform(k, k);
+        }
+
+        private Grid BuildResizeGrips()
+        {
+            Grid grips = new Grid { Margin = new Thickness(-3) };
+            FrameworkElementFactory face = new FrameworkElementFactory(typeof(Border));
+            face.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            ControlTemplate template = new ControlTemplate(typeof(Thumb)) { VisualTree = face };
+
+            // Edges first, then corners on top of them. dx/dy: -1 = left/top edge, 1 = right/bottom edge
+            int[][] sides = new int[][]
+            {
+                new int[] { -1, 0 }, new int[] { 1, 0 }, new int[] { 0, -1 }, new int[] { 0, 1 },
+                new int[] { -1, -1 }, new int[] { 1, 1 }, new int[] { 1, -1 }, new int[] { -1, 1 }
+            };
+            foreach (int[] side in sides)
+            {
+                int dx = side[0], dy = side[1];
+                bool corner = dx != 0 && dy != 0;
+                Thumb grip = new Thumb
+                {
+                    Template = template,
+                    Focusable = false,
+                    HorizontalAlignment = dx < 0 ? HorizontalAlignment.Left : (dx > 0 ? HorizontalAlignment.Right : HorizontalAlignment.Stretch),
+                    VerticalAlignment = dy < 0 ? VerticalAlignment.Top : (dy > 0 ? VerticalAlignment.Bottom : VerticalAlignment.Stretch),
+                    Cursor = corner ? (dx == dy ? Cursors.SizeNWSE : Cursors.SizeNESW) : (dx != 0 ? Cursors.SizeWE : Cursors.SizeNS),
+                    ToolTip = "Drag to resize, double-click for automatic size"
+                };
+                ToolTipService.SetInitialShowDelay(grip, 1200);
+                if (dx != 0) grip.Width = corner ? 18 : 10;
+                if (dy != 0) grip.Height = corner ? 18 : 10;
+
+                grip.DragDelta += delegate(object s, DragDeltaEventArgs e)
+                {
+                    // Grip distances are in the scaled-down layout; the window is not scaled
+                    ScaleTransform scale = _rootShell.LayoutTransform as ScaleTransform;
+                    double k = scale != null ? scale.ScaleX : 1.0;
+                    ResizeBy(dx, dy, e.HorizontalChange * k, e.VerticalChange * k);
+                };
+                grip.DragCompleted += delegate
+                {
+                    _state.MapWidth = Width;
+                    _state.MapHeight = Height;
+                    StateStore.Save(_state);
+                };
+                grip.MouseDoubleClick += delegate(object s, MouseButtonEventArgs e)
+                {
+                    e.Handled = true;
+                    grip.CancelDrag();
+                    // After the click has finished, so its DragCompleted cannot save the old size again
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                    {
+                        _state.MapWidth = 0;
+                        _state.MapHeight = 0;
+                        StateStore.Save(_state);
+                        AdaptWindowSizeForActiveMap(false);
+                    }));
+                };
+                grips.Children.Add(grip);
+            }
+            return grips;
+        }
+
+        private void ResizeBy(int dx, int dy, double moveX, double moveY)
+        {
+            if (dx != 0)
+            {
+                double w = Math.Max(MinMapWidth, Width + dx * moveX);
+                if (dx < 0) Left += Width - w;
+                Width = w;
+            }
+            if (dy != 0)
+            {
+                double h = Math.Max(MinMapHeight, Height + dy * moveY);
+                if (dy < 0) Top += Height - h;
+                Height = h;
+            }
         }
 
         private void DragWindow(object sender, MouseButtonEventArgs e)

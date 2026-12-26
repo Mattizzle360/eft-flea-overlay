@@ -36,8 +36,9 @@ namespace TarkovOverlay
             @"(?:Location|location|scenePresetName|sceneName|mapName)\s*[""':=\s]+\s*(bigmap|woods|shoreline|interchange|rezervbase|rezerv_base|tarkovstreets|lighthouse|factory4_day|factory4_night|sandbox_high|sandbox|laboratory)\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        // After a raid Tarkov reloads your profile; the other markers cover older versions and cancelled matching
         private static readonly Regex RaidEndRegex = new Regex(
-            @"(?:GameEnded|ExitStatus|Matching aborted|LeaveGame|DisconnectByClient)",
+            @"(?:PrepareSelectedProfileLocally|CompleteSelectedProfile|GameEnded|ExitStatus|Matching aborted|LeaveGame|DisconnectByClient)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly List<string> _candidateLogRoots = new List<string>();
@@ -215,8 +216,11 @@ namespace TarkovOverlay
                 fs.Seek(offset, SeekOrigin.Begin);
                 byte[] buf = new byte[toRead];
                 int read = fs.Read(buf, 0, buf.Length);
-                offset += read;
-                return read > 0 ? Encoding.UTF8.GetString(buf, 0, read) : null;
+                // Stop at the last complete line; the rest is read next time, once Tarkov has finished writing it
+                int end = Array.LastIndexOf(buf, (byte)'\n', Math.Max(0, read - 1)) + 1;
+                if (end == 0 && read == 131072) end = read;
+                offset += end;
+                return end > 0 ? Encoding.UTF8.GetString(buf, 0, end) : null;
             }
         }
 
