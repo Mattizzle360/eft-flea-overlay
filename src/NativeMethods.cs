@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace TarkovOverlay
 {
@@ -22,7 +23,6 @@ namespace TarkovOverlay
         public const int CURSOR_SHOWING = 0x00000001;
 
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-        public static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOACTIVATE = 0x0010;
@@ -74,6 +74,28 @@ namespace TarkovOverlay
         public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
         [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int maxCount);
+
+        // Window title + class only: never opens or queries the game process.
+        public static bool IsTarkovForeground()
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return false;
+            StringBuilder cls = new StringBuilder(64);
+            GetClassName(hwnd, cls, cls.Capacity);
+            if (!string.Equals(cls.ToString(), "UnityWndClass", StringComparison.Ordinal)) return false;
+            StringBuilder title = new StringBuilder(128);
+            GetWindowText(hwnd, title, title.Capacity);
+            return string.Equals(title.ToString().Replace(" ", ""), "EscapeFromTarkov", StringComparison.OrdinalIgnoreCase);
+        }
+
+        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetCursorPos(out POINT lpPoint);
 
@@ -81,12 +103,10 @@ namespace TarkovOverlay
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetCursorInfo(ref CURSORINFO pci);
 
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        public const int SW_SHOWNOACTIVATE = 4;
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool SetProcessDPIAware();
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     }
 }

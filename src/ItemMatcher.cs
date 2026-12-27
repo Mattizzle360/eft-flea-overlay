@@ -213,8 +213,10 @@ namespace TarkovOverlay
             }
 
             // Tier 3: Strict fuzzy match on confusable-folded full item names
+            // Many names differ by a single character (Dorm room 108/118 key, Compartment C-1/C-3 keycard), so a guess
+            // is dropped when another item fits equally well, or nearly as well if the numbers don't match exactly.
             FleaItemResult bestFuzzy = null;
-            double bestScore = 0.80;
+            double bestScore = 0.0;
 
             foreach (CandidateEntry c in candidates)
             {
@@ -222,31 +224,45 @@ namespace TarkovOverlay
                 if (conf.Length < 6) continue;
 
                 double requiredScore = conf.Length >= 10 ? 0.80 : 0.86;
-                double threshold = Math.Max(bestScore, requiredScore);
+                IndexedItem best = null;
+                int bestDist = int.MaxValue;
+                int rivalDist = int.MaxValue; // Closest item with a different name than best
 
-                int minLen = Math.Max(5, conf.Length - 3);
-                int maxLen = conf.Length + 3;
-
-                for (int len = minLen; len <= maxLen; len++)
+                for (int len = Math.Max(5, conf.Length - 3); len <= conf.Length + 3; len++)
                 {
                     List<IndexedItem> bucket;
                     if (!_byLength.TryGetValue(len, out bucket)) continue;
 
+                    // One edit more than an acceptable match, so near rivals are seen too
+                    int maxEdits = (int)Math.Floor(Math.Max(conf.Length, len) * (1.0 - requiredScore)) + 1;
                     foreach (IndexedItem idx in bucket)
                     {
-                        int maxLenPair = Math.Max(conf.Length, idx.ConfusableKey.Length);
-                        int maxEdits = (int)Math.Floor(maxLenPair * (1.0 - threshold)) + 1;
                         int dist = LevenshteinBounded(conf, idx.ConfusableKey, maxEdits);
                         if (dist > maxEdits) continue;
+                        if (best != null && string.Equals(best.ConfusableKey, idx.ConfusableKey, StringComparison.Ordinal)) continue;
 
-                        double score = 1.0 - ((double)dist / maxLenPair);
-                        if (score >= threshold && score > bestScore)
+                        if (dist < bestDist)
                         {
-                            bestScore = score;
-                            bestFuzzy = idx.Item;
+                            rivalDist = bestDist;
+                            bestDist = dist;
+                            best = idx;
+                        }
+                        else if (dist < rivalDist)
+                        {
+                            rivalDist = dist;
                         }
                     }
                 }
+
+                if (best == null) continue;
+                double score = 1.0 - ((double)bestDist / Math.Max(conf.Length, best.ConfusableKey.Length));
+                if (score < requiredScore || score <= bestScore) continue;
+
+                bool numbersMatch = string.Equals(NumberSignature(c.Text), NumberSignature(best.NormName), StringComparison.Ordinal);
+                if (rivalDist <= bestDist + (numbersMatch ? 0 : 1)) continue;
+
+                bestScore = score;
+                bestFuzzy = best.Item;
             }
 
             if (bestFuzzy != null) return bestFuzzy;
@@ -491,6 +507,22 @@ namespace TarkovOverlay
                 else if (c == '1' || c == 'l') c = 'i';
                 else if (c == '5') c = 's';
                 sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        // All words containing a digit, in look-alike-folded form: "dorm room 108 key" -> "io8|"
+        private static string NumberSignature(string normalized)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (string word in normalized.Split(' '))
+            {
+                bool hasDigit = false;
+                for (int i = 0; i < word.Length; i++)
+                {
+                    if (word[i] >= '0' && word[i] <= '9') { hasDigit = true; break; }
+                }
+                if (hasDigit) sb.Append(ToConfusableKey(word)).Append('|');
             }
             return sb.ToString();
         }

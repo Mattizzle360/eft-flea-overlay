@@ -3,10 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using System.Text;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 
 namespace TarkovOverlay
 {
@@ -20,7 +18,7 @@ namespace TarkovOverlay
     {
         private const string BaseUrl = "https://json.tarkov.dev";
         private const string UsdItemId = "5696686a4bdc2da3298b456a";
-        private const string EurItemId = "569668774bdc2da3298b4568";
+        private const string EurItemId = "569668774bdc2da2298b4568";
         private const string MechanicTraderId = "5a7c2eca46aef81a7ca2145d";
 
         private class CatalogCache
@@ -187,7 +185,6 @@ namespace TarkovOverlay
             eurToRub = 185.0;
             translations = cachedTranslations;
 
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
             string itemsUrl = BaseUrl + "/" + mode + "/items";
             string enUrl = BaseUrl + "/" + mode + "/items_en";
@@ -199,13 +196,13 @@ namespace TarkovOverlay
                 {
                     string ignoredEtag;
                     bool ignoredNotMod;
-                    return DownloadTextConditional(enUrl, null, out ignoredEtag, out ignoredNotMod);
+                    return Http.GetTextIfChanged(enUrl, null, out ignoredEtag, out ignoredNotMod);
                 });
             }
 
             string newEtag;
             bool notModified;
-            string itemsJson = DownloadTextConditional(itemsUrl, ifNoneMatchEtag, out newEtag, out notModified);
+            string itemsJson = Http.GetTextIfChanged(itemsUrl, ifNoneMatchEtag, out newEtag, out notModified);
             if (notModified)
             {
                 return null;
@@ -215,14 +212,12 @@ namespace TarkovOverlay
                 responseEtag = newEtag;
             }
 
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            serializer.MaxJsonLength = int.MaxValue;
 
             if (enTask != null)
             {
                 string enJson = enTask.GetAwaiter().GetResult();
                 translations = new Dictionary<string, string>(StringComparer.Ordinal);
-                Dictionary<string, object> enRoot = serializer.Deserialize<Dictionary<string, object>>(enJson);
+                Dictionary<string, object> enRoot = Json.ParseObject(enJson);
                 if (enRoot != null && enRoot.ContainsKey("data") && enRoot["data"] is Dictionary<string, object>)
                 {
                     Dictionary<string, object> enData = (Dictionary<string, object>)enRoot["data"];
@@ -238,7 +233,7 @@ namespace TarkovOverlay
             if (translations == null) translations = new Dictionary<string, string>(StringComparer.Ordinal);
 
             List<FleaItemResult> results = new List<FleaItemResult>(5000);
-            Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(itemsJson);
+            Dictionary<string, object> root = Json.ParseObject(itemsJson);
             if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>))
             {
                 return results;
@@ -256,6 +251,15 @@ namespace TarkovOverlay
             if (parsedUsd > 10.0) usdToRub = parsedUsd;
             double parsedEur = ExtractCurrencyBuyRate(itemsMap, EurItemId);
             if (parsedEur > 10.0) eurToRub = parsedEur;
+
+            double offerFeeRate = 0.05;
+            double requirementFeeRate = 0.05;
+            Dictionary<string, object> fleaMarket = data.ContainsKey("fleaMarket") ? data["fleaMarket"] as Dictionary<string, object> : null;
+            if (fleaMarket != null)
+            {
+                offerFeeRate = GetRate(fleaMarket, "sellOfferFeeRate", offerFeeRate);
+                requirementFeeRate = GetRate(fleaMarket, "sellRequirementFeeRate", requirementFeeRate);
+            }
 
             Dictionary<string, FleaItemResult> byId = new Dictionary<string, FleaItemResult>(StringComparer.OrdinalIgnoreCase);
 
@@ -299,6 +303,8 @@ namespace TarkovOverlay
                         else if (string.Equals(ts, "mods", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "pistolGrip", StringComparison.OrdinalIgnoreCase) || string.Equals(ts, "suppressor", StringComparison.OrdinalIgnoreCase)) r.IsWeaponMod = true;
                     }
                 }
+
+                r.FleaFeeRub = CalculateFleaFee(r.BasePrice, r.FleaSellPrice, offerFeeRate, requirementFeeRate);
 
                 int bestTraderRub = 0;
                 int bestTraderNative = 0;
@@ -396,46 +402,30 @@ namespace TarkovOverlay
             return results;
         }
 
-        private static string DownloadTextConditional(string url, string ifNoneMatchEtag, out string responseEtag, out bool notModified)
+        // Community-documented Flea fee formula for a single item:
+        // VO*Ti*4^PO + VR*Tr*4^PR, PO=log10(VO/VR), PR=log10(VR/VO), the positive exponent is raised to 1.08
+        public static int CalculateFleaFee(int basePrice, int askingPrice, double offerRate, double requirementRate)
         {
-            responseEtag = ifNoneMatchEtag;
-            notModified = false;
+            if (basePrice <= 0 || askingPrice <= 0) return 0;
+            double vo = basePrice;
+            double vr = askingPrice;
+            double po = Math.Log10(vo / vr);
+            double pr = Math.Log10(vr / vo);
+            if (vr >= vo) pr = Math.Pow(pr, 1.08);
+            else po = Math.Pow(po, 1.08);
+            double fee = vo * offerRate * Math.Pow(4.0, po) + vr * requirementRate * Math.Pow(4.0, pr);
+            return fee >= int.MaxValue / 2 ? int.MaxValue / 2 : (int)Math.Round(fee);
+        }
 
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/1.6";
-            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.Timeout = 20000;
-            req.ReadWriteTimeout = 20000;
-
-            if (!string.IsNullOrEmpty(ifNoneMatchEtag))
-            {
-                req.Headers.Add("If-None-Match", ifNoneMatchEtag);
-            }
-
+        private static double GetRate(Dictionary<string, object> dict, string key, double fallback)
+        {
+            if (!dict.ContainsKey(key) || dict[key] == null) return fallback;
             try
             {
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                {
-                    string etag = resp.Headers["ETag"];
-                    if (!string.IsNullOrEmpty(etag)) responseEtag = etag;
-                    using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                    {
-                        return reader.ReadToEnd();
-                    }
-                }
+                double v = Convert.ToDouble(dict[key], CultureInfo.InvariantCulture);
+                return v >= 0.0 && v < 1.0 ? v : fallback;
             }
-            catch (WebException wex)
-            {
-                HttpWebResponse errResp = wex.Response as HttpWebResponse;
-                if (errResp != null && errResp.StatusCode == HttpStatusCode.NotModified)
-                {
-                    notModified = true;
-                    errResp.Close();
-                    return null;
-                }
-                throw;
-            }
+            catch { return fallback; }
         }
 
         private static double ExtractCurrencyBuyRate(Dictionary<string, object> itemsMap, string itemId)
@@ -451,6 +441,8 @@ namespace TarkovOverlay
                 {
                     Dictionary<string, object> offer = bObj as Dictionary<string, object>;
                     if (offer == null) continue;
+                    // Skip currency-for-currency offers (e.g. euros sold for dollars), which are not a rouble rate
+                    if (!string.Equals(GetString(offer, "currency"), "RUB", StringComparison.OrdinalIgnoreCase)) continue;
                     int rub = GetInt(offer, "priceRUB");
                     if (rub <= 0) rub = GetInt(offer, "price");
                     if (rub > 10) return rub;

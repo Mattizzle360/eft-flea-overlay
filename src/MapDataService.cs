@@ -3,10 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Net;
 using System.Text;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 
 namespace TarkovOverlay
 {
@@ -79,6 +77,48 @@ namespace TarkovOverlay
         }
     }
 
+    public class MapLock
+    {
+        public bool IsTrunk { get; set; }
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double Z { get; set; }
+    }
+
+    public class MapKey
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string ShortName { get; set; }
+        public string Description { get; set; } // Says which room or building it opens
+        public List<MapLock> Locks { get; set; }
+        public List<string> OpensForQuests { get; set; }  // Quests that need the door it opens
+        public List<string> HandInQuests { get; set; }    // Quests that only want the key itself
+
+        public MapKey()
+        {
+            Locks = new List<MapLock>();
+            OpensForQuests = new List<string>();
+            HandInQuests = new List<string>();
+        }
+
+        public bool IsQuestKey
+        {
+            get { return OpensForQuests.Count > 0 || HandInQuests.Count > 0; }
+        }
+
+        public string QuestText
+        {
+            get
+            {
+                List<string> parts = new List<string>();
+                if (OpensForQuests.Count > 0) parts.Add("Quest: " + string.Join(", ", OpensForQuests));
+                if (HandInQuests.Count > 0) parts.Add("Find or hand in for: " + string.Join(", ", HandInQuests));
+                return string.Join(" · ", parts);
+            }
+        }
+    }
+
     public class TarkovMapData
     {
         public string Id { get; set; }
@@ -90,6 +130,7 @@ namespace TarkovOverlay
         public List<MapHazardZone> Hazards { get; set; }
         public List<MapBossZone> BossZones { get; set; }
         public List<MapTaskSpot> Tasks { get; set; }
+        public List<MapKey> Keys { get; set; }
 
         public TarkovMapData()
         {
@@ -98,6 +139,7 @@ namespace TarkovOverlay
             Hazards = new List<MapHazardZone>();
             BossZones = new List<MapBossZone>();
             Tasks = new List<MapTaskSpot>();
+            Keys = new List<MapKey>();
         }
 
         // Convert raw Unity world (X, Z) into North-Up 2D map coordinates (eastX, northY)
@@ -149,45 +191,45 @@ namespace TarkovOverlay
             { "PmcBot", "Raiders" }
         };
 
-        private static List<TarkovMapData> _cachedMaps;
+        private static readonly Dictionary<string, List<TarkovMapData>> _cachedMaps = new Dictionary<string, List<TarkovMapData>>();
         private static readonly object _lock = new object();
 
         public static Task<List<TarkovMapData>> LoadMapsAsync(string gameMode)
         {
+            string mode = string.Equals(gameMode, "pve", StringComparison.OrdinalIgnoreCase) ? "pve" : "regular";
             lock (_lock)
             {
-                if (_cachedMaps != null && _cachedMaps.Count > 0)
+                List<TarkovMapData> cached;
+                if (_cachedMaps.TryGetValue(mode, out cached) && cached.Count > 0)
                 {
-                    return Task.FromResult(_cachedMaps);
+                    return Task.FromResult(cached);
                 }
             }
 
-            string mode = string.Equals(gameMode, "pve", StringComparison.OrdinalIgnoreCase) ? "pve" : "regular";
             return Task.Run(delegate
             {
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                if (ServicePointManager.DefaultConnectionLimit < 16) ServicePointManager.DefaultConnectionLimit = 16;
 
                 string mapsUrl = BaseUrl + "/" + mode + "/maps";
                 string enUrl = BaseUrl + "/" + mode + "/maps_en";
                 string tasksUrl = BaseUrl + "/" + mode + "/tasks";
                 string tasksEnUrl = BaseUrl + "/" + mode + "/tasks_en";
 
-                Task<string> mapsTask = Task.Run(delegate { return DownloadText(mapsUrl); });
-                Task<string> enTask = Task.Run(delegate { return DownloadText(enUrl); });
-                Task<string> tasksTask = Task.Run(delegate { try { return DownloadText(tasksUrl); } catch { return null; } });
-                Task<string> tasksEnTask = Task.Run(delegate { try { return DownloadText(tasksEnUrl); } catch { return null; } });
-                Task.WaitAll(mapsTask, enTask, tasksTask, tasksEnTask);
+                Task<string> mapsTask = Task.Run(delegate { return Http.GetText(mapsUrl); });
+                Task<string> enTask = Task.Run(delegate { return Http.GetText(enUrl); });
+                Task<string> tasksTask = Task.Run(delegate { try { return Http.GetText(tasksUrl); } catch { return null; } });
+                Task<string> tasksEnTask = Task.Run(delegate { try { return Http.GetText(tasksEnUrl); } catch { return null; } });
+                string itemsEnUrl = BaseUrl + "/" + mode + "/items_en";
+                Task<string> itemsEnTask = Task.Run(delegate { try { return Http.GetText(itemsEnUrl); } catch { return null; } });
+                Task.WaitAll(mapsTask, enTask, tasksTask, tasksEnTask, itemsEnTask);
 
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = int.MaxValue;
 
-                Dictionary<string, string> en = ParseStringTable(ser, enTask.Result);
+                Dictionary<string, string> en = ParseStringTable(enTask.Result);
+                Dictionary<string, string> itemsEn = ParseStringTable(itemsEnTask.Result);
                 List<TarkovMapData> result = new List<TarkovMapData>();
                 Dictionary<string, TarkovMapData> mapById = new Dictionary<string, TarkovMapData>(StringComparer.OrdinalIgnoreCase);
                 Dictionary<string, TarkovMapData> mapByNorm = new Dictionary<string, TarkovMapData>(StringComparer.OrdinalIgnoreCase);
 
-                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(mapsTask.Result);
+                Dictionary<string, object> root = Json.ParseObject(mapsTask.Result);
                 if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>)) return result;
                 Dictionary<string, object> data = (Dictionary<string, object>)root["data"];
                 if (!data.ContainsKey("maps") || !(data["maps"] is Dictionary<string, object>)) return result;
@@ -382,6 +424,8 @@ namespace TarkovOverlay
                         }
                     }
 
+                    AddKeys(md, m, itemsEn);
+
                     result.Add(md);
                     if (!string.IsNullOrEmpty(id)) mapById[id] = md;
                     mapByNorm[norm] = md;
@@ -406,7 +450,12 @@ namespace TarkovOverlay
                 {
                     try
                     {
-                        AttachTasksToMaps(ser, tasksTask.Result, tasksEnTask.Result, mapById);
+                        AttachTasksToMaps(tasksTask.Result, tasksEnTask.Result, mapById);
+                    }
+                    catch { }
+                    try
+                    {
+                        AttachQuestsToKeys(tasksTask.Result, tasksEnTask.Result, result);
                     }
                     catch { }
                 }
@@ -427,16 +476,117 @@ namespace TarkovOverlay
 
                 lock (_lock)
                 {
-                    _cachedMaps = result;
+                    _cachedMaps[mode] = result;
                 }
                 return result;
             });
         }
 
-        private static void AttachTasksToMaps(JavaScriptSerializer ser, string tasksJson, string tasksEnJson, Dictionary<string, TarkovMapData> mapById)
+        private static void AddKeys(TarkovMapData md, Dictionary<string, object> map, Dictionary<string, string> itemsEn)
         {
-            Dictionary<string, string> ten = ParseStringTable(ser, tasksEnJson);
-            Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(tasksJson);
+            if (!map.ContainsKey("locks") || !(map["locks"] is ArrayList)) return;
+            Dictionary<string, MapKey> byId = new Dictionary<string, MapKey>();
+            foreach (object raw in (ArrayList)map["locks"])
+            {
+                Dictionary<string, object> lk = raw as Dictionary<string, object>;
+                if (lk == null || !lk.ContainsKey("position") || !(lk["position"] is Dictionary<string, object>)) continue;
+                string id = GetString(lk, "key");
+                string name = ResolveEn(itemsEn, id + " Name", "");
+                if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) continue;
+
+                MapKey key;
+                if (!byId.TryGetValue(id, out key))
+                {
+                    key = new MapKey
+                    {
+                        Id = id,
+                        Name = name,
+                        ShortName = ResolveEn(itemsEn, id + " ShortName", name),
+                        Description = ResolveEn(itemsEn, id + " Description", "")
+                    };
+                    byId[id] = key;
+                    md.Keys.Add(key);
+                }
+                Dictionary<string, object> pos = (Dictionary<string, object>)lk["position"];
+                key.Locks.Add(new MapLock
+                {
+                    IsTrunk = GetString(lk, "lockType") == "trunk",
+                    X = GetDouble(pos, "x"),
+                    Y = GetDouble(pos, "y"),
+                    Z = GetDouble(pos, "z")
+                });
+            }
+        }
+
+        private static void AttachQuestsToKeys(string tasksJson, string tasksEnJson, List<TarkovMapData> maps)
+        {
+            Dictionary<string, List<MapKey>> keys = new Dictionary<string, List<MapKey>>();
+            foreach (TarkovMapData md in maps)
+            {
+                foreach (MapKey k in md.Keys)
+                {
+                    if (!keys.ContainsKey(k.Id)) keys[k.Id] = new List<MapKey>();
+                    keys[k.Id].Add(k);
+                }
+            }
+
+            Dictionary<string, string> ten = ParseStringTable(tasksEnJson);
+            Dictionary<string, object> root = Json.ParseObject(tasksJson);
+            Dictionary<string, object> tasks = (Dictionary<string, object>)((Dictionary<string, object>)root["data"])["tasks"];
+            foreach (object raw in tasks.Values)
+            {
+                Dictionary<string, object> task = raw as Dictionary<string, object>;
+                if (task == null) continue;
+                string name = ResolveEn(ten, GetString(task, "name"), "");
+                if (string.IsNullOrEmpty(name)) continue;
+
+                HashSet<string> opens = new HashSet<string>(), handIn = new HashSet<string>();
+                foreach (object needed in GetList(task, "neededKeys"))
+                {
+                    Dictionary<string, object> group = needed as Dictionary<string, object>;
+                    if (group != null) CollectIds(GetList(group, "keys"), opens);
+                }
+                foreach (object objRaw in GetList(task, "objectives"))
+                {
+                    Dictionary<string, object> obj = objRaw as Dictionary<string, object>;
+                    if (obj == null) continue;
+                    CollectIds(GetList(obj, "requiredKeys"), opens);
+                    // Longer lists mean "any item of this kind", which does not make one key a quest key
+                    ArrayList items = GetList(obj, "items");
+                    if (items.Count <= 3) CollectIds(items, handIn);
+                }
+
+                foreach (string id in opens)
+                {
+                    if (keys.ContainsKey(id)) foreach (MapKey k in keys[id]) if (!k.OpensForQuests.Contains(name)) k.OpensForQuests.Add(name);
+                }
+                foreach (string id in handIn)
+                {
+                    if (!opens.Contains(id) && keys.ContainsKey(id)) foreach (MapKey k in keys[id]) if (!k.HandInQuests.Contains(name)) k.HandInQuests.Add(name);
+                }
+            }
+        }
+
+        private static ArrayList GetList(Dictionary<string, object> dict, string key)
+        {
+            object v;
+            return dict.TryGetValue(key, out v) && v is ArrayList ? (ArrayList)v : new ArrayList();
+        }
+
+        // Alternatives are nested one level deeper: [["key1", "key2"]]
+        private static void CollectIds(ArrayList list, HashSet<string> output)
+        {
+            foreach (object o in list)
+            {
+                if (o is ArrayList) CollectIds((ArrayList)o, output);
+                else if (o is string) output.Add((string)o);
+            }
+        }
+
+        private static void AttachTasksToMaps(string tasksJson, string tasksEnJson, Dictionary<string, TarkovMapData> mapById)
+        {
+            Dictionary<string, string> ten = ParseStringTable(tasksEnJson);
+            Dictionary<string, object> root = Json.ParseObject(tasksJson);
             if (root == null || !root.ContainsKey("data") || !(root["data"] is Dictionary<string, object>)) return;
             Dictionary<string, object> data = (Dictionary<string, object>)root["data"];
 
@@ -756,11 +906,11 @@ namespace TarkovOverlay
             return sb.ToString().Trim();
         }
 
-        private static Dictionary<string, string> ParseStringTable(JavaScriptSerializer ser, string json)
+        private static Dictionary<string, string> ParseStringTable(string json)
         {
             Dictionary<string, string> en = new Dictionary<string, string>(StringComparer.Ordinal);
             if (string.IsNullOrEmpty(json)) return en;
-            Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+            Dictionary<string, object> root = Json.ParseObject(json);
             if (root != null && root.ContainsKey("data") && root["data"] is Dictionary<string, object>)
             {
                 foreach (KeyValuePair<string, object> kv in (Dictionary<string, object>)root["data"])
@@ -769,21 +919,6 @@ namespace TarkovOverlay
                 }
             }
             return en;
-        }
-
-        private static string DownloadText(string url)
-        {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.UserAgent = "TarkovFleaOverlay/2.0";
-            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.Timeout = 25000;
-            req.ReadWriteTimeout = 25000;
-            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-            {
-                return sr.ReadToEnd();
-            }
         }
 
         private static string ResolveEn(Dictionary<string, string> en, string key, string fallback)

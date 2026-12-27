@@ -36,8 +36,9 @@ namespace TarkovOverlay
             @"(?:Location|location|scenePresetName|sceneName|mapName)\s*[""':=\s]+\s*(bigmap|woods|shoreline|interchange|rezervbase|rezerv_base|tarkovstreets|lighthouse|factory4_day|factory4_night|sandbox_high|sandbox|laboratory)\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        // After a raid Tarkov reloads your profile; the other markers cover older versions and cancelled matching
         private static readonly Regex RaidEndRegex = new Regex(
-            @"(?:GameEnded|ExitStatus|Matching aborted|LeaveGame|DisconnectByClient)",
+            @"(?:PrepareSelectedProfileLocally|CompleteSelectedProfile|GameEnded|ExitStatus|Matching aborted|LeaveGame|DisconnectByClient)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly List<string> _candidateLogRoots = new List<string>();
@@ -49,6 +50,7 @@ namespace TarkovOverlay
         private bool _disposed;
 
         public event Action<string> RaidMapDetected;
+        public event Action RaidStarting; // The countdown before a raid has begun
         public event Action RaidEnded;
 
         public TarkovLogWatcher()
@@ -153,7 +155,7 @@ namespace TarkovOverlay
                 string chunk = ReadAppendedText(_activeLogFile, ref _lastReadOffset);
                 if (string.IsNullOrEmpty(chunk)) return;
 
-                ParseLogChunk(chunk);
+                ParseLogChunk(chunk, isInitialScan);
             }
             catch
             {
@@ -215,16 +217,20 @@ namespace TarkovOverlay
                 fs.Seek(offset, SeekOrigin.Begin);
                 byte[] buf = new byte[toRead];
                 int read = fs.Read(buf, 0, buf.Length);
-                offset += read;
-                return read > 0 ? Encoding.UTF8.GetString(buf, 0, read) : null;
+                // Stop at the last complete line; the rest is read next time, once Tarkov has finished writing it
+                int end = Array.LastIndexOf(buf, (byte)'\n', Math.Max(0, read - 1)) + 1;
+                if (end == 0 && read == 131072) end = read;
+                offset += end;
+                return end > 0 ? Encoding.UTF8.GetString(buf, 0, end) : null;
             }
         }
 
-        private void ParseLogChunk(string chunk)
+        private void ParseLogChunk(string chunk, bool isInitialScan)
         {
             string[] lines = chunk.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             string detectedMapInChunk = null;
             bool endedAfterMap = false;
+            bool starting = false;
 
             foreach (string line in lines)
             {
@@ -242,6 +248,11 @@ namespace TarkovOverlay
                 else if (RaidEndRegex.IsMatch(line))
                 {
                     endedAfterMap = true;
+                    starting = false;
+                }
+                else if (line.Contains("|GameStarting:"))
+                {
+                    starting = true;
                 }
             }
 
@@ -262,6 +273,13 @@ namespace TarkovOverlay
                 _lastDetectedMap = null;
                 Action endHandler = RaidEnded;
                 if (endHandler != null) endHandler();
+            }
+
+            // Lines from before the overlay was opened are too old: the extract list is gone by then
+            if (starting && !isInitialScan)
+            {
+                Action startHandler = RaidStarting;
+                if (startHandler != null) startHandler();
             }
         }
 

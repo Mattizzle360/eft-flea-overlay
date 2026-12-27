@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Web.Script.Serialization;
+using System.Text.Json;
 
 namespace TarkovOverlay
 {
@@ -26,8 +26,7 @@ namespace TarkovOverlay
                 if (File.Exists(path))
                 {
                     string json = File.ReadAllText(path);
-                    JavaScriptSerializer serializer = new JavaScriptSerializer();
-                    OverlayState loaded = serializer.Deserialize<OverlayState>(json);
+                    OverlayState loaded = JsonSerializer.Deserialize<OverlayState>(json);
                     if (loaded != null)
                     {
                         if (loaded.Opacity < 0.30 || loaded.Opacity > 1.0) loaded.Opacity = 0.92;
@@ -53,8 +52,7 @@ namespace TarkovOverlay
             try
             {
                 string path = GetStatePath();
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                string json = serializer.Serialize(state);
+                string json = JsonSerializer.Serialize(state);
                 File.WriteAllText(path, json);
             }
             catch

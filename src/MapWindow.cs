@@ -74,17 +74,40 @@ namespace TarkovOverlay
         private List<ScreenshotLocation> _raidTrail = new List<ScreenshotLocation>();
 
         private MapExtractPoint _selectedExtract;
+        private MapKey _selectedKey;
+        private string _keyFilter = "all"; // "all" or "quest"
+        private string _keySearchQuery = "";
+        private bool _showKeysLayer;
+        private Button _layerKeysBtn;
+        private StackPanel _keyFilterPanel;
+        private Dictionary<string, Button> _keyFilterButtons = new Dictionary<string, Button>();
+        private Button _tabKeysBtn;
+        private TextBlock _tabKeysText;
+        private Border _tabKeysUnderline;
         private MapTaskSpot _selectedTask;
 
-        private string _activeBottomTab = "extracts"; // "extracts" or "tasks"
-        private string _extractFilter = "pmc";        // "pmc", "scav", "all"
+        private string _activeBottomTab = "extracts"; // "extracts", "tasks" or "keys"
+        private string _extractFilter = "pmc";        // "raid", "pmc", "scav", "all"
+        private ExtractListMatch _raidExtracts;       // Read from the in-game list; null until then
+        private TarkovMapData _raidExtractsMap;
         private string _taskFilter = "all";           // "all", "quest_item", "pinned"
         private string _taskSearchQuery = "";
 
-        private bool _showTasksLayer = true;
-        private bool _showBossesLayer = true;
+        private bool _showTasksLayer; // Tasks and bosses start hidden to keep the map clear
+        private bool _showBossesLayer;
         private bool _showHazardsLayer = true;
-        private bool _zoomFollowPlayer;
+
+        // Map view: _viewU/_viewV is the map point (0..1) shown in the middle, _zoom 1 = whole map
+        private const double MaxZoom = 8.0;
+        private double _zoom = 1.0;
+        private double _viewU = 0.5;
+        private double _viewV = 0.5;
+        private double _drawW, _drawH, _drawLeft, _drawTop;
+        private string _viewMapName;
+        private bool _panArmed;
+        private bool _isPanning;
+        private Point _panLast;
+        private bool _redrawQueued;
         private bool _isLoadingActiveMapImage;
         private bool _pendingShowOnMapsLoaded;
         private bool _isSheetExpanded;
@@ -102,6 +125,11 @@ namespace TarkovOverlay
         private Grid _clippedContentHost;
         private Border _outerFrameBorder;
         private Canvas _mapCanvas;
+        private Border _topDragStrip;
+        private Grid _rootShell;
+        private Grid _resizeGrips;
+        private const double MinMapWidth = 480.0;
+        private const double MinMapHeight = 340.0;
 
         // Layer 1: Top-Center Dynamic Island Notch + Popover
         private Border _topNotchBorder;
@@ -124,7 +152,8 @@ namespace TarkovOverlay
         private Button _layerTasksBtn;
         private Button _layerBossesBtn;
         private Button _layerHazardsBtn;
-        private Button _zoomBtn;
+        private Button _zoomResetBtn;
+        private Button _pricesBtn;
 
         // Layer 3: Slim Bottom Dynamic Island Dock + Expandable Drawer Sheet
         private Border _bottomDockBorder;
@@ -163,6 +192,7 @@ namespace TarkovOverlay
         private Dictionary<string, Button> _taskFilterButtons = new Dictionary<string, Button>();
 
         public event Action<bool> AutoDeleteChanged;
+        public event Action PriceToggleRequested;
 
         public MapWindow(OverlayState state)
         {
@@ -180,7 +210,7 @@ namespace TarkovOverlay
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             Topmost = true;
-            ShowInTaskbar = false;
+            ShowInTaskbar = true; // So a minimized map can be brought back from the taskbar
             ShowActivated = false;
             ResizeMode = ResizeMode.NoResize;
             SnapsToDevicePixels = true;
@@ -207,6 +237,7 @@ namespace TarkovOverlay
 
             SizeChanged += delegate
             {
+                UpdateUiScale();
                 UpdateClipGeometry();
                 RedrawMapCanvas();
             };
@@ -371,7 +402,7 @@ namespace TarkovOverlay
 
         private void AdaptWindowSizeForActiveMap(bool recenterOnTargetMonitor)
         {
-            if (_isAdaptingSize) return;
+            if (_isAdaptingSize || WindowState == WindowState.Minimized) return;
             _isAdaptingSize = true;
             try
             {
@@ -393,8 +424,15 @@ namespace TarkovOverlay
                 double minAllowedH = Math.Min(680.0, maxAllowedH);
                 double desiredH = Math.Max(minAllowedH, Math.Min(maxAllowedH, Math.Round(idealTotalH)));
 
-                if (Math.Abs(Width - desiredW) > 1.5) Width = desiredW;
-                if (Math.Abs(Height - desiredH) > 1.5) Height = desiredH;
+                if (_state.MapWidth > 0 && _state.MapHeight > 0)
+                {
+                    desiredW = Math.Min(waW, Math.Max(MinMapWidth, _state.MapWidth));
+                    desiredH = Math.Min(waH, Math.Max(MinMapHeight, _state.MapHeight));
+                }
+
+                // A new window's size is NaN, which would make Left/Top NaN and open it on the main monitor
+                if (double.IsNaN(Width) || Math.Abs(Width - desiredW) > 1.5) Width = desiredW;
+                if (double.IsNaN(Height) || Math.Abs(Height - desiredH) > 1.5) Height = desiredH;
 
                 if (recenterOnTargetMonitor || !_hasPositionedOnce)
                 {
@@ -436,6 +474,10 @@ namespace TarkovOverlay
             ShowActivated = false;
             if (!IsVisible) Show();
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (WindowState == WindowState.Minimized && hwnd != IntPtr.Zero)
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            }
             if (hwnd != IntPtr.Zero)
             {
                 NativeMethods.SetWindowPos(
@@ -449,9 +491,15 @@ namespace TarkovOverlay
             RedrawMapCanvas();
         }
 
+        public void ShowWhenReady()
+        {
+            if (_activeMap != null) ShowWithoutStealingFocus();
+            else _pendingShowOnMapsLoaded = true;
+        }
+
         public void ToggleVisible()
         {
-            if (IsVisible) Hide();
+            if (IsVisible && WindowState != WindowState.Minimized) Hide();
             else ShowWithoutStealingFocus();
         }
 
@@ -474,28 +522,66 @@ namespace TarkovOverlay
 
                 if (changedMap)
                 {
-                    _lastLocation = null;
-                    _lastPinUtc = null;
-                    _raidTrail.Clear();
+                    _selectedKey = null;
                     _selectedExtract = null;
                     _selectedTask = null;
                 }
             }
+
+            // Every call is a new raid, so pins from the last one go even if the map is the same
+            ClearRaidExtracts();
+            _lastLocation = null;
+            _lastPinUtc = null;
+            _raidTrail.Clear();
 
             EnsureActiveMapImageLoaded();
             if (changedMap) AdaptWindowSizeForActiveMap(false);
             RebuildMapPopover();
             if (showOnSecondMonitor)
             {
-                if (_activeMap != null) ShowWithoutStealingFocus();
+                // Loading into a raid does not undo a minimize; taking a screenshot does
+                if (WindowState == WindowState.Minimized) { }
+                else if (_activeMap != null) ShowWithoutStealingFocus();
                 else _pendingShowOnMapsLoaded = true;
             }
             RefreshMapAndLists();
             TriggerLiveFlash();
         }
 
+        // Lines read from the screen or a screenshot. Returns true once every extract in the list is known.
+        public bool ApplyExtractList(List<string> lines)
+        {
+            if (_activeMap == null) return false;
+            ExtractListMatch match = ExtractListReader.Match(lines, _activeMap);
+            if (match == null) return false;
+
+            bool complete = match.Extracts.Count == match.Listed;
+            // A list that was partly covered or still fading in does not replace a better one
+            if (HasRaidExtracts() && match.Extracts.Count <= _raidExtracts.Extracts.Count) return complete;
+
+            _raidExtracts = match;
+            _raidExtractsMap = _activeMap;
+            _extractFilter = "raid";
+            if (_selectedExtract != null && !match.Extracts.Contains(_selectedExtract)) _selectedExtract = null;
+            RefreshMapAndLists();
+            return complete;
+        }
+
+        private bool HasRaidExtracts()
+        {
+            return _raidExtracts != null && _raidExtractsMap == _activeMap;
+        }
+
+        private void ClearRaidExtracts()
+        {
+            _raidExtracts = null;
+            _raidExtractsMap = null;
+            if (_extractFilter == "raid") _extractFilter = "pmc";
+        }
+
         public void OnRaidEndedFromLog()
         {
+            ClearRaidExtracts();
             _mapLocked = false;
             _liveRaidMapNormalizedName = null;
             _lastLocation = null;
@@ -533,6 +619,7 @@ namespace TarkovOverlay
             if (switchedMap)
             {
                 _raidTrail.Clear();
+                _selectedKey = null;
                 _selectedExtract = null;
                 _selectedTask = null;
                 AdaptWindowSizeForActiveMap(false);
@@ -542,6 +629,7 @@ namespace TarkovOverlay
             _lastPinUtc = DateTime.UtcNow;
             _raidTrail.Add(loc);
             if (_raidTrail.Count > 40) _raidTrail.RemoveAt(0);
+            ZoomToPlayer();
 
             EnsureActiveMapImageLoaded();
             RebuildMapPopover();
@@ -573,6 +661,7 @@ namespace TarkovOverlay
             _liveRaidMapNormalizedName = _activeMap.NormalizedName;
             _mapLocked = true;
             _detectReason = "TEST PIN";
+            _selectedKey = null;
             _selectedExtract = null;
             _selectedTask = null;
             EnsureActiveMapImageLoaded();
@@ -686,6 +775,17 @@ namespace TarkovOverlay
             {
                 if (_isMapPopoverOpen) CloseMapPopover();
                 if (_isSheetExpanded && e.OriginalSource == _mapCanvas) SetSheetExpanded(false);
+                _panArmed = true;
+                _panLast = e.GetPosition(_mapCanvas);
+            };
+            _mapCanvas.SizeChanged += delegate { QueueRedraw(); };
+            _mapCanvas.MouseMove += OnMapMouseMove;
+            _mapCanvas.MouseLeftButtonUp += delegate { EndPan(); };
+            _mapCanvas.LostMouseCapture += delegate { EndPan(); };
+            _mapCanvas.MouseWheel += delegate(object s, MouseWheelEventArgs e)
+            {
+                ZoomAt(e.GetPosition(_mapCanvas), Math.Pow(1.25, e.Delta / 120.0));
+                e.Handled = true;
             };
             _clippedContentHost.Children.Add(_mapCanvas);
 
@@ -728,9 +828,20 @@ namespace TarkovOverlay
             };
             _clippedContentHost.Children.Add(bottomScrim);
 
+            // The whole top strip moves the window; the chips and notch above it keep their buttons
+            _topDragStrip = new Border
+            {
+                Background = Brushes.Transparent,
+                Height = CanvasTopSafePad,
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            _topDragStrip.MouseLeftButtonDown += DragWindow;
+            _clippedContentHost.Children.Add(_topDragStrip);
+
             // Layer 2: Slim Floating Corner Chips (Top-Left + Top-Right)
             _clippedContentHost.Children.Add(BuildTopLeftChip());
             _clippedContentHost.Children.Add(BuildTopRightLayerRail());
+            _clippedContentHost.Children.Add(BuildZoomChip());
 
             // Layer 3: Slim Bottom Dynamic Island Dock + Expandable Drawer Sheet
             _clippedContentHost.Children.Add(BuildBottomDock());
@@ -761,6 +872,10 @@ namespace TarkovOverlay
             };
             rootShell.Children.Add(_outerFrameBorder);
 
+            _resizeGrips = BuildResizeGrips();
+            rootShell.Children.Add(_resizeGrips);
+
+            _rootShell = rootShell;
             Content = rootShell;
         }
 
@@ -1012,7 +1127,7 @@ namespace TarkovOverlay
 
             _autoDeleteBtn = CreateInlineTextButton(_state.AutoDeleteScreenshots ? "Del:ON" : "Del:OFF", 10, FontWeights.SemiBold);
             _autoDeleteBtn.Foreground = _state.AutoDeleteScreenshots ? AppleYellowBrush : TextSecondaryBrush;
-            _autoDeleteBtn.ToolTip = "Automatically delete temporary Tarkov screenshot PNGs after pinning your position";
+            _autoDeleteBtn.ToolTip = "Delete new Tarkov screenshots after reading them, including ones taken in the menus";
             _autoDeleteBtn.Click += delegate
             {
                 _state.AutoDeleteScreenshots = !_state.AutoDeleteScreenshots;
@@ -1024,6 +1139,19 @@ namespace TarkovOverlay
             };
             sp.Children.Add(_autoDeleteBtn);
 
+            sp.Children.Add(CreateVerticalHairline(7));
+
+            _pricesBtn = CreateInlineTextButton("", 10, FontWeights.SemiBold);
+            _pricesBtn.ToolTip = "Turn item price popups on or off [F8]";
+            _pricesBtn.Click += delegate
+            {
+                Action handler = PriceToggleRequested;
+                if (handler != null) handler();
+            };
+            sp.Children.Add(_pricesBtn);
+            RefreshPriceButton();
+
+            chip.MouseLeftButtonDown += DragWindow;
             chip.Child = sp;
             return chip;
         }
@@ -1091,17 +1219,32 @@ namespace TarkovOverlay
             };
             sp.Children.Add(_layerHazardsBtn);
 
-            sp.Children.Add(CreateVerticalHairline(6));
+            FrameworkElement keysDivider = CreateVerticalHairline(6);
+            sp.Children.Add(keysDivider);
 
-            _zoomBtn = CreateInlineTextButton("2.2×", 10, FontWeights.Bold);
-            _zoomBtn.ToolTip = "Toggle between Full Map view and 2.2x Zoom centered on YOU";
-            _zoomBtn.Click += delegate
+            _layerKeysBtn = CreateInlineTextButton("Keys", 10, FontWeights.SemiBold);
+            _layerKeysBtn.ToolTip = "Show every locked door and car (purple = quest key). The Keys list is in the bottom drawer";
+            _layerKeysBtn.Click += delegate
             {
-                _zoomFollowPlayer = !_zoomFollowPlayer;
+                _showKeysLayer = !_showKeysLayer;
                 UpdateControlsAppearance();
                 RedrawMapCanvas();
             };
-            sp.Children.Add(_zoomBtn);
+            sp.Children.Add(_layerKeysBtn);
+            SizeChanged += delegate
+            {
+                // In the narrowest windows this button would push "Tasks" under the title; the Keys list stays in the drawer
+                _layerKeysBtn.Visibility = keysDivider.Visibility = ActualWidth < 600 ? Visibility.Collapsed : Visibility.Visible;
+            };
+
+            sp.Children.Add(CreateVerticalHairline(6));
+
+            Button minimizeBtn = CreateInlineTextButton("–", 12, FontWeights.Bold);
+            minimizeBtn.Foreground = TextSecondaryBrush;
+            minimizeBtn.Padding = new Thickness(3, 0, 3, 1);
+            minimizeBtn.ToolTip = "Minimize to the taskbar";
+            minimizeBtn.Click += delegate { WindowState = WindowState.Minimized; };
+            sp.Children.Add(minimizeBtn);
 
             sp.Children.Add(CreateVerticalHairline(6));
 
@@ -1112,8 +1255,279 @@ namespace TarkovOverlay
             hideBtn.Click += delegate { Hide(); };
             sp.Children.Add(hideBtn);
 
+            chip.MouseLeftButtonDown += DragWindow;
             chip.Child = sp;
             return chip;
+        }
+
+        // Below this size the buttons would overlap, so everything shrinks together instead
+        private void UpdateUiScale()
+        {
+            if (_rootShell == null) return;
+            double k = Math.Min(1.0, Math.Min(ActualWidth / 820.0, ActualHeight / 480.0));
+            ScaleTransform current = _rootShell.LayoutTransform as ScaleTransform;
+            if (k <= 0 || Math.Abs((current != null ? current.ScaleX : 1.0) - k) < 0.001) return;
+            _rootShell.LayoutTransform = new ScaleTransform(k, k);
+        }
+
+        private Grid BuildResizeGrips()
+        {
+            Grid grips = new Grid { Margin = new Thickness(-3) };
+            FrameworkElementFactory face = new FrameworkElementFactory(typeof(Border));
+            face.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            ControlTemplate template = new ControlTemplate(typeof(Thumb)) { VisualTree = face };
+
+            // Edges first, then corners on top of them. dx/dy: -1 = left/top edge, 1 = right/bottom edge
+            int[][] sides = new int[][]
+            {
+                new int[] { -1, 0 }, new int[] { 1, 0 }, new int[] { 0, -1 }, new int[] { 0, 1 },
+                new int[] { -1, -1 }, new int[] { 1, 1 }, new int[] { 1, -1 }, new int[] { -1, 1 }
+            };
+            foreach (int[] side in sides)
+            {
+                int dx = side[0], dy = side[1];
+                bool corner = dx != 0 && dy != 0;
+                Thumb grip = new Thumb
+                {
+                    Template = template,
+                    Focusable = false,
+                    HorizontalAlignment = dx < 0 ? HorizontalAlignment.Left : (dx > 0 ? HorizontalAlignment.Right : HorizontalAlignment.Stretch),
+                    VerticalAlignment = dy < 0 ? VerticalAlignment.Top : (dy > 0 ? VerticalAlignment.Bottom : VerticalAlignment.Stretch),
+                    Cursor = corner ? (dx == dy ? Cursors.SizeNWSE : Cursors.SizeNESW) : (dx != 0 ? Cursors.SizeWE : Cursors.SizeNS),
+                    ToolTip = "Drag to resize, double-click for automatic size"
+                };
+                ToolTipService.SetInitialShowDelay(grip, 1200);
+                if (dx != 0) grip.Width = corner ? 18 : 10;
+                if (dy != 0) grip.Height = corner ? 18 : 10;
+
+                grip.DragDelta += delegate(object s, DragDeltaEventArgs e)
+                {
+                    // Grip distances are in the scaled-down layout; the window is not scaled
+                    ScaleTransform scale = _rootShell.LayoutTransform as ScaleTransform;
+                    double k = scale != null ? scale.ScaleX : 1.0;
+                    ResizeBy(dx, dy, e.HorizontalChange * k, e.VerticalChange * k);
+                };
+                grip.DragCompleted += delegate
+                {
+                    _state.MapWidth = Width;
+                    _state.MapHeight = Height;
+                    StateStore.Save(_state);
+                };
+                grip.MouseDoubleClick += delegate(object s, MouseButtonEventArgs e)
+                {
+                    e.Handled = true;
+                    grip.CancelDrag();
+                    // After the click has finished, so its DragCompleted cannot save the old size again
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                    {
+                        _state.MapWidth = 0;
+                        _state.MapHeight = 0;
+                        StateStore.Save(_state);
+                        AdaptWindowSizeForActiveMap(false);
+                    }));
+                };
+                grips.Children.Add(grip);
+            }
+            return grips;
+        }
+
+        private void ResizeBy(int dx, int dy, double moveX, double moveY)
+        {
+            if (dx != 0)
+            {
+                double w = Math.Max(MinMapWidth, Width + dx * moveX);
+                if (dx < 0) Left += Width - w;
+                Width = w;
+            }
+            if (dy != 0)
+            {
+                double h = Math.Max(MinMapHeight, Height + dy * moveY);
+                if (dy < 0) Top += Height - h;
+                Height = h;
+            }
+        }
+
+        private void DragWindow(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            e.Handled = true;
+            try { DragMove(); } catch (InvalidOperationException) { }
+        }
+
+        private UIElement BuildZoomChip()
+        {
+            Border chip = new Border
+            {
+                Background = BgChipBrush,
+                BorderBrush = BorderChipBrush,
+                BorderThickness = new Thickness(1.0),
+                CornerRadius = new CornerRadius(14),
+                Width = 40,
+                Padding = new Thickness(0, 5, 0, 5),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            StackPanel sp = new StackPanel();
+
+            Button zoomIn = CreateInlineTextButton("+", 15, FontWeights.Bold);
+            zoomIn.ToolTip = "Zoom in (mouse wheel)";
+            zoomIn.Click += delegate { ZoomAt(ViewCenter(), 1.5); };
+
+            _zoomResetBtn = CreateInlineTextButton("1×", 10, FontWeights.Bold);
+            _zoomResetBtn.ToolTip = "Show the whole map";
+            _zoomResetBtn.Click += delegate
+            {
+                ResetView();
+                RedrawMapCanvas();
+            };
+
+            Button zoomOut = CreateInlineTextButton("−", 15, FontWeights.Bold);
+            zoomOut.ToolTip = "Zoom out (mouse wheel)";
+            zoomOut.Click += delegate { ZoomAt(ViewCenter(), 1.0 / 1.5); };
+
+            Button centerMe = CreateInlineTextButton("Me", 10, FontWeights.Bold);
+            centerMe.ToolTip = "Zoom to my last position";
+            centerMe.Click += delegate
+            {
+                if (!HasLivePositionOnActiveMap()) return;
+                ZoomToPlayer();
+                RedrawMapCanvas();
+            };
+
+            foreach (Button b in new Button[] { zoomIn, _zoomResetBtn, zoomOut, centerMe })
+            {
+                b.Foreground = TextSecondaryBrush;
+                b.Padding = new Thickness(4, 3, 4, 3);
+                b.HorizontalAlignment = HorizontalAlignment.Center;
+                sp.Children.Add(b);
+            }
+            chip.Child = sp;
+            return chip;
+        }
+
+        public void RefreshPriceButton()
+        {
+            if (_pricesBtn == null) return;
+            _pricesBtn.Content = _state.HoverPricesEnabled ? "Prices:ON" : "Prices:OFF";
+            _pricesBtn.Foreground = _state.HoverPricesEnabled ? AppleGreenBrush : TextSecondaryBrush;
+        }
+
+        // ==================== MAP DRAG & ZOOM ====================
+
+        private void ResetView()
+        {
+            _zoom = 1.0;
+            _viewU = 0.5;
+            _viewV = 0.5;
+        }
+
+        private Point ViewCenter()
+        {
+            return new Point(
+                _mapCanvas.ActualWidth * 0.5,
+                CanvasTopSafePad + Math.Max(40.0, _mapCanvas.ActualHeight - CanvasTopSafePad - CanvasBottomSafePad) * 0.5);
+        }
+
+        // Keeps your own zoom level if you are already zoomed in
+        private void ZoomToPlayer()
+        {
+            if (_activeMap == null) return;
+            _viewMapName = _activeMap.NormalizedName; // Otherwise the next redraw resets the view for a new map
+            if (_zoom < 1.5) _zoom = 3.8;
+            CenterOnPlayer();
+        }
+
+        private void CenterOnPlayer()
+        {
+            MapVisualMeta meta = _activeMap != null ? MapImageService.GetMeta(_activeMap.NormalizedName) : null;
+            if (meta == null || _lastLocation == null) return;
+            meta.WorldToImageUV(_lastLocation.X, _lastLocation.Z, out _viewU, out _viewV);
+        }
+
+        // Zooms while keeping the map point under the given position where it is
+        private void ZoomAt(Point at, double factor)
+        {
+            double newZoom = Math.Max(1.0, Math.Min(MaxZoom, _zoom * factor));
+            if (_drawW < 1 || _drawH < 1 || Math.Abs(newZoom - _zoom) < 0.0001) return;
+            double u = (at.X - _drawLeft) / _drawW;
+            double v = (at.Y - _drawTop) / _drawH;
+            double ratio = newZoom / _zoom;
+            Point center = ViewCenter();
+            _viewU = u + (center.X - at.X) / (_drawW * ratio);
+            _viewV = v + (center.Y - at.Y) / (_drawH * ratio);
+            _zoom = newZoom;
+            UpdateMapPlacement(_drawW / _drawH);
+            QueueRedraw();
+        }
+
+        private void OnMapMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_panArmed) return;
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                EndPan();
+                return;
+            }
+            Point now = e.GetPosition(_mapCanvas);
+            Vector delta = now - _panLast;
+            if (!_isPanning)
+            {
+                if (delta.Length < 5.0) return; // Still a click on a pin, not a drag
+                _isPanning = true;
+                _mapCanvas.CaptureMouse();
+                _mapCanvas.Cursor = Cursors.SizeAll;
+            }
+            _panLast = now;
+            if (_drawW < 1 || _drawH < 1) return;
+            _viewU -= delta.X / _drawW;
+            _viewV -= delta.Y / _drawH;
+            UpdateMapPlacement(_drawW / _drawH);
+            QueueRedraw();
+        }
+
+        private void EndPan()
+        {
+            _panArmed = false;
+            if (!_isPanning) return;
+            _isPanning = false;
+            _mapCanvas.Cursor = null;
+            _mapCanvas.ReleaseMouseCapture();
+        }
+
+        // Many mouse events can arrive per frame; draw once for all of them
+        private void QueueRedraw()
+        {
+            if (_redrawQueued) return;
+            _redrawQueued = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(delegate
+            {
+                _redrawQueued = false;
+                RedrawMapCanvas();
+            }));
+        }
+
+        // Works out where the map image goes for the current zoom and center, without letting it leave the window
+        private void UpdateMapPlacement(double aspect)
+        {
+            double cw = _mapCanvas.ActualWidth;
+            double availW = Math.Max(40.0, cw - CanvasSideSafePad * 2.0);
+            double availH = Math.Max(40.0, _mapCanvas.ActualHeight - CanvasTopSafePad - CanvasBottomSafePad);
+            double fitW = Math.Min(availW, availH * aspect);
+            _drawW = fitW * _zoom;
+            _drawH = fitW / aspect * _zoom;
+
+            Point center = ViewCenter();
+            _drawLeft = PlaceAxis(center.X - _viewU * _drawW, _drawW, CanvasSideSafePad, availW);
+            _drawTop = PlaceAxis(center.Y - _viewV * _drawH, _drawH, CanvasTopSafePad, availH);
+            _viewU = (center.X - _drawLeft) / _drawW;
+            _viewV = (center.Y - _drawTop) / _drawH;
+        }
+
+        private static double PlaceAxis(double wanted, double size, double start, double avail)
+        {
+            if (size <= avail) return start + (avail - size) * 0.5;
+            return Math.Min(start, Math.Max(start + avail - size, wanted));
         }
 
         private UIElement BuildBottomDock()
@@ -1188,14 +1602,15 @@ namespace TarkovOverlay
             extractHalf.MouseLeave += delegate { extractHalf.Background = Brushes.Transparent; };
             extractHalf.MouseLeftButtonUp += delegate
             {
-                _activeBottomTab = "extracts";
+                _activeBottomTab = _selectedKey != null ? "keys" : "extracts";
                 SetSheetExpanded(true);
                 RefreshMapAndLists();
             };
             extractHalf.MouseRightButtonUp += delegate
             {
-                if (_selectedExtract != null)
+                if (_selectedExtract != null || _selectedKey != null)
                 {
+                    _selectedKey = null;
                     _selectedExtract = null;
                     RefreshMapAndLists();
                 }
@@ -1365,10 +1780,11 @@ namespace TarkovOverlay
             StackPanel sheetRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(sheetRight, Dock.Right);
 
-            // Extract inline text filters: PMC · Scav · All
+            // Extract inline text filters: This raid (once read) · PMC · Scav · All
             _extractFilterPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             string[][] exFilters = new string[][]
             {
+                new string[] { "raid", "This raid" },
                 new string[] { "pmc", "PMC" },
                 new string[] { "scav", "Scav" },
                 new string[] { "all", "All" }
@@ -1403,6 +1819,18 @@ namespace TarkovOverlay
             }
             sheetRight.Children.Add(_taskFilterPanel);
 
+            _keyFilterPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+            foreach (string which in new string[] { "all", "quest" })
+            {
+                string captured = which;
+                if (which == "quest") _keyFilterPanel.Children.Add(CreateInlineDot());
+                Button kb = CreateInlineTextButton(which == "all" ? "All" : "Quest keys", 10.5, FontWeights.SemiBold);
+                kb.Click += delegate { _keyFilter = captured; RefreshMapAndLists(); };
+                _keyFilterButtons[which] = kb;
+                _keyFilterPanel.Children.Add(kb);
+            }
+            sheetRight.Children.Add(_keyFilterPanel);
+
             sheetRight.Children.Add(CreateVerticalHairline(8));
 
             Button collapseBtn = CreateInlineTextButton("⌄", 15, FontWeights.Bold);
@@ -1433,6 +1861,15 @@ namespace TarkovOverlay
                 RefreshMapAndLists();
             };
             leftTabs.Children.Add(_tabTasksBtn);
+
+            _tabKeysBtn = CreateTabButton("Keys (0)", out _tabKeysText, out _tabKeysUnderline);
+            _tabKeysBtn.Margin = new Thickness(16, 0, 0, 0);
+            _tabKeysBtn.Click += delegate
+            {
+                _activeBottomTab = "keys";
+                RefreshMapAndLists();
+            };
+            leftTabs.Children.Add(_tabKeysBtn);
 
             sheetTopBar.Children.Add(leftTabs);
             Grid.SetRow(sheetTopBar, 0);
@@ -1492,7 +1929,9 @@ namespace TarkovOverlay
 
             _taskSearchBox.TextChanged += delegate
             {
-                _taskSearchQuery = (_taskSearchBox.Text ?? "").Trim();
+                string typed = (_taskSearchBox.Text ?? "").Trim();
+                if (_activeBottomTab == "keys") _keySearchQuery = typed;
+                else _taskSearchQuery = typed;
                 bool empty = string.IsNullOrEmpty(_taskSearchBox.Text);
                 _taskSearchPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
                 _taskSearchClearBtn.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
@@ -1661,6 +2100,7 @@ namespace TarkovOverlay
                     bool changed = (_activeMap == null || !string.Equals(_activeMap.NormalizedName, captured.NormalizedName, StringComparison.OrdinalIgnoreCase));
                     _activeMap = captured;
                     _mapLocked = true; // Selecting a map locks it so moving mid-raid stays on that map!
+                    _selectedKey = null;
                     _selectedExtract = null;
                     _selectedTask = null;
                     if (changed && !string.Equals(_liveRaidMapNormalizedName, captured.NormalizedName, StringComparison.OrdinalIgnoreCase))
@@ -1699,11 +2139,7 @@ namespace TarkovOverlay
                 _autoDeleteBtn.Content = _state.AutoDeleteScreenshots ? "Del:ON" : "Del:OFF";
                 _autoDeleteBtn.Foreground = _state.AutoDeleteScreenshots ? AppleYellowBrush : TextSecondaryBrush;
             }
-            if (_zoomBtn != null)
-            {
-                _zoomBtn.Content = "2.2×";
-                _zoomBtn.Foreground = _zoomFollowPlayer ? AppleYellowBrush : TextSecondaryBrush;
-            }
+            RefreshPriceButton();
             if (_layerTasksBtn != null)
             {
                 _layerTasksBtn.Foreground = _showTasksLayer ? ApplePurpleBrush : TextOffBrush;
@@ -1717,16 +2153,47 @@ namespace TarkovOverlay
                 _layerHazardsBtn.Foreground = _showHazardsLayer ? AppleOrangeBrush : TextOffBrush;
             }
 
+            if (_layerKeysBtn != null)
+            {
+                _layerKeysBtn.Foreground = _showKeysLayer ? AppleYellowBrush : TextOffBrush;
+            }
+
             bool onTasksTab = (_activeBottomTab == "tasks");
+            bool onKeysTab = (_activeBottomTab == "keys");
+            bool onExtractsTab = !onTasksTab && !onKeysTab;
+            if (_tabKeysText != null)
+            {
+                _tabKeysText.Text = string.Format("Keys ({0})", _activeMap != null ? _activeMap.Keys.Count : 0);
+                _tabKeysText.Foreground = onKeysTab ? TextPrimaryBrush : TextMutedBrush;
+                _tabKeysText.FontWeight = onKeysTab ? FontWeights.Bold : FontWeights.SemiBold;
+                _tabKeysUnderline.Background = onKeysTab ? AppleYellowBrush : Brushes.Transparent;
+            }
+            if (_keyFilterPanel != null) _keyFilterPanel.Visibility = onKeysTab ? Visibility.Visible : Visibility.Collapsed;
+            foreach (KeyValuePair<string, Button> kv in _keyFilterButtons)
+            {
+                bool active = kv.Key == _keyFilter;
+                kv.Value.Foreground = active ? AppleYellowBrush : TextMutedBrush;
+                kv.Value.FontWeight = active ? FontWeights.Bold : FontWeights.SemiBold;
+            }
+            if (_taskSearchBox != null && !onExtractsTab)
+            {
+                // Tasks and Keys share the search box, each with its own text
+                string query = onKeysTab ? _keySearchQuery : _taskSearchQuery;
+                if (_taskSearchBox.Text.Trim() != query) _taskSearchBox.Text = query;
+                _taskSearchPlaceholder.Text = onKeysTab
+                    ? "Search keys, rooms, or quests (e.g. dorm, office, pharmacist)..."
+                    : "Search tasks, quest items, or buildings (e.g. dorms, watch, mole, gas)...";
+                _taskSearchBox.ToolTip = null;
+            }
             int taskCount = (_activeMap != null) ? _activeMap.Tasks.Count : 0;
             int exCount = (_activeMap != null) ? _activeMap.Extracts.Count : 0;
 
             if (_tabExtractsText != null)
             {
                 _tabExtractsText.Text = string.Format("Extracts ({0})", exCount);
-                _tabExtractsText.Foreground = !onTasksTab ? TextPrimaryBrush : TextMutedBrush;
-                _tabExtractsText.FontWeight = !onTasksTab ? FontWeights.Bold : FontWeights.SemiBold;
-                _tabExtractsUnderline.Background = !onTasksTab ? AppleYellowBrush : Brushes.Transparent;
+                _tabExtractsText.Foreground = onExtractsTab ? TextPrimaryBrush : TextMutedBrush;
+                _tabExtractsText.FontWeight = onExtractsTab ? FontWeights.Bold : FontWeights.SemiBold;
+                _tabExtractsUnderline.Background = onExtractsTab ? AppleYellowBrush : Brushes.Transparent;
             }
             if (_tabTasksText != null)
             {
@@ -1736,13 +2203,20 @@ namespace TarkovOverlay
                 _tabTasksUnderline.Background = onTasksTab ? ApplePurpleBrush : Brushes.Transparent;
             }
 
-            if (_extractFilterPanel != null) _extractFilterPanel.Visibility = !onTasksTab ? Visibility.Visible : Visibility.Collapsed;
+            if (_extractFilterPanel != null) _extractFilterPanel.Visibility = onExtractsTab ? Visibility.Visible : Visibility.Collapsed;
             if (_taskFilterPanel != null) _taskFilterPanel.Visibility = onTasksTab ? Visibility.Visible : Visibility.Collapsed;
-            if (_taskSearchContainer != null) _taskSearchContainer.Visibility = onTasksTab ? Visibility.Visible : Visibility.Collapsed;
+            if (_taskSearchContainer != null) _taskSearchContainer.Visibility = !onExtractsTab ? Visibility.Visible : Visibility.Collapsed;
 
             foreach (KeyValuePair<string, Button> kv in _extractFilterButtons)
             {
-                bool active = kv.Key == _extractFilter;
+                if (kv.Key == "raid")
+                {
+                    kv.Value.IsEnabled = HasRaidExtracts();
+                    kv.Value.Content = !HasRaidExtracts() ? "This raid"
+                        : _raidExtracts.Extracts.Count == _raidExtracts.Listed ? string.Format("This raid ({0})", _raidExtracts.Listed)
+                        : string.Format("This raid ({0} of {1} read)", _raidExtracts.Extracts.Count, _raidExtracts.Listed);
+                }
+                bool active = kv.Key == (_extractFilter == "raid" && !HasRaidExtracts() ? "pmc" : _extractFilter);
                 kv.Value.Foreground = active ? AppleYellowBrush : TextMutedBrush;
                 kv.Value.FontWeight = active ? FontWeights.Bold : FontWeights.SemiBold;
             }
@@ -1778,7 +2252,7 @@ namespace TarkovOverlay
 
             bool onLiveMap = IsViewingLiveRaidMap();
             bool hasPos = HasLivePositionOnActiveMap();
-            bool hasRoute = (_selectedExtract != null || _selectedTask != null);
+            bool hasRoute = (_selectedExtract != null || _selectedTask != null || _selectedKey != null);
 
             if (_mapDropdownLabel != null)
             {
@@ -1963,7 +2437,15 @@ namespace TarkovOverlay
             MapExtractPoint displayEx = _selectedExtract;
             if (displayEx == null && extracts.Count > 0) displayEx = extracts[0];
 
-            if (displayEx != null)
+            if (_selectedKey != null)
+            {
+                _compactExtractDot.Fill = _selectedKey.IsQuestKey ? ApplePurpleBrush : AppleYellowBrush;
+                _compactExtractTitle.Text = _selectedKey.Name;
+                _compactExtractDist.Text = hasPos ? LockDirectionText(ClosestLock(_selectedKey)) : "";
+                _compactExtractDist.Foreground = AppleYellowBrush;
+                _compactExtractSub.Text = _selectedKey.IsQuestKey ? _selectedKey.QuestText : "Not a quest key · " + _selectedKey.Description;
+            }
+            else if (displayEx != null)
             {
                 bool isRouted = (_selectedExtract == displayEx);
                 SolidColorBrush factionBrush = displayEx.Faction == "pmc"
@@ -2145,7 +2627,6 @@ namespace TarkovOverlay
 
             double topPad = CanvasTopSafePad;
             double bottomPad = CanvasBottomSafePad;
-            double sidePad = CanvasSideSafePad;
 
             Func<double, double, Point> toCanvas = null;
 
@@ -2156,41 +2637,24 @@ namespace TarkovOverlay
                 if (imgW < 1) imgW = 1000;
                 if (imgH < 1) imgH = 1000;
 
-                double availW = Math.Max(40.0, cw - sidePad * 2.0);
-                double availH = Math.Max(40.0, ch - topPad - bottomPad);
-                double fitScale = Math.Min(availW / imgW, availH / imgH);
-                double zoomFactor = (_zoomFollowPlayer && hasPos) ? 2.2 : 1.0;
-
-                double drawW = imgW * fitScale * zoomFactor;
-                double drawH = imgH * fitScale * zoomFactor;
-                double drawLeft = sidePad + (availW - drawW) * 0.5;
-                double drawTop = topPad + (availH - drawH) * 0.5;
-
-                if (zoomFactor > 1.01 && _lastLocation != null)
+                if (_viewMapName != _activeMap.NormalizedName)
                 {
-                    double pu, pv;
-                    meta.WorldToImageUV(_lastLocation.X, _lastLocation.Z, out pu, out pv);
-                    double centerX = cw * 0.5;
-                    double centerY = topPad + availH * 0.5;
-                    drawLeft = centerX - pu * drawW;
-                    drawTop = centerY - pv * drawH;
-
-                    if (drawW > cw)
-                        drawLeft = Math.Min(sidePad, Math.Max(cw - sidePad - drawW, drawLeft));
-                    else
-                        drawLeft = (cw - drawW) * 0.5;
-
-                    if (drawH > ch)
-                        drawTop = Math.Min(topPad, Math.Max(ch - bottomPad - drawH, drawTop));
-                    else
-                        drawTop = topPad + (availH - drawH) * 0.5;
+                    _viewMapName = _activeMap.NormalizedName;
+                    ResetView();
+                }
+                UpdateMapPlacement(imgW / imgH);
+                double drawW = _drawW, drawH = _drawH, drawLeft = _drawLeft, drawTop = _drawTop;
+                if (_zoomResetBtn != null)
+                {
+                    _zoomResetBtn.Content = _zoom.ToString("0.#") + "×";
+                    _zoomResetBtn.Foreground = _zoom > 1.01 ? AppleYellowBrush : TextSecondaryBrush;
                 }
 
                 if (mapBmp != null)
                 {
                     Image img = new Image
                     {
-                        Source = mapBmp,
+                        Source = GetMapSource(mapBmp, drawW),
                         Width = drawW,
                         Height = drawH,
                         Stretch = Stretch.Fill,
@@ -2256,9 +2720,10 @@ namespace TarkovOverlay
             }
 
             // 2. Task & Quest-Item Building Footprints + Smart Clustered Building Pins
-            if (_showTasksLayer && _activeMap.Tasks.Count > 0)
+            if ((_showTasksLayer || _selectedTask != null) && _activeMap.Tasks.Count > 0)
             {
-                List<MapTaskSpot> visibleTasks = GetVisibleTasksForMap();
+                // With the layer off, a task picked from the list is still shown
+                List<MapTaskSpot> visibleTasks = _showTasksLayer ? GetVisibleTasksForMap() : new List<MapTaskSpot> { _selectedTask };
                 bool focusSubset = (_pinnedTasks.Count > 0 && _taskFilter == "pinned") || !string.IsNullOrEmpty(_taskSearchQuery);
 
                 // Building/room footprint polygons underneath pins (skip >55m sector boxes unless selected/pinned)
@@ -2374,6 +2839,7 @@ namespace TarkovOverlay
                     pin.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
                     {
                         e.Handled = true;
+                        _selectedKey = null;
                         _selectedExtract = null;
                         _selectedTask = capturedCluster.Spots[0];
                         _activeBottomTab = "tasks";
@@ -2531,6 +2997,7 @@ namespace TarkovOverlay
                 {
                     e.Handled = true;
                     _selectedTask = null;
+                    _selectedKey = null;
                     _selectedExtract = capturedEx;
                     _activeBottomTab = "extracts";
                     RefreshMapAndLists();
@@ -2566,50 +3033,18 @@ namespace TarkovOverlay
                 }
             }
 
-            // 6. Raid Movement Breadcrumb Trail
-            if (hasPos && _raidTrail.Count > 1)
-            {
-                Polyline trailLine = new Polyline
-                {
-                    Stroke = BrushFromHex("#AA64D2FF"),
-                    StrokeThickness = 2.0,
-                    StrokeDashArray = new DoubleCollection { 2, 2 },
-                    IsHitTestVisible = false
-                };
-                for (int i = 0; i < _raidTrail.Count; i++)
-                {
-                    Point tp = toCanvas(_raidTrail[i].X, _raidTrail[i].Z);
-                    trailLine.Points.Add(tp);
+            // 6. Locked doors and cars
+            DrawKeyLocks(toCanvas, cw, ch, topPad, bottomPad);
 
-                    if (i < _raidTrail.Count - 1)
-                    {
-                        Ellipse prevDot = new Ellipse
-                        {
-                            Width = i == 0 ? 7 : 5,
-                            Height = i == 0 ? 7 : 5,
-                            Fill = i == 0 ? AppleCyanBrush : BrushFromHex("#AA64D2FF"),
-                            Stroke = Brushes.Black,
-                            StrokeThickness = 0.8,
-                            ToolTip = i == 0
-                                ? "Initial Spawn (" + _raidTrail[i].TimestampLocal.ToString("HH:mm:ss") + ")"
-                                : ("Previous Position (" + _raidTrail[i].TimestampLocal.ToString("HH:mm:ss") + ")")
-                        };
-                        Canvas.SetLeft(prevDot, tp.X - prevDot.Width * 0.5);
-                        Canvas.SetTop(prevDot, tp.Y - prevDot.Height * 0.5);
-                        _mapCanvas.Children.Add(prevDot);
-                    }
-                }
-                _mapCanvas.Children.Add(trailLine);
-            }
-
-            // 7. Dashed Route Line to Selected Extract OR Selected Task Building
-            if (hasPos && (_selectedExtract != null || _selectedTask != null))
+            // 7. Dashed Route Line to Selected Extract, Task Building or Key
+            if (hasPos && (_selectedExtract != null || _selectedTask != null || _selectedKey != null))
             {
                 Point pYou = toCanvas(_lastLocation.X, _lastLocation.Z);
-                Point pDst = _selectedExtract != null
+                MapLock keyLock = _selectedKey != null ? ClosestLock(_selectedKey) : null;
+                Point pDst = keyLock != null ? toCanvas(keyLock.X, keyLock.Z) : _selectedExtract != null
                     ? toCanvas(_selectedExtract.X, _selectedExtract.Z)
                     : toCanvas(_selectedTask.X, _selectedTask.Z);
-                SolidColorBrush routeColor = (_selectedExtract != null)
+                SolidColorBrush routeColor = (_selectedExtract != null || keyLock != null)
                     ? AppleYellowBrush
                     : (_selectedTask.Kind == "quest_item" ? AppleYellowBrush : ApplePurpleBrush);
 
@@ -2624,6 +3059,23 @@ namespace TarkovOverlay
                     Stroke = routeColor, StrokeThickness = 2.2,
                     StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false
                 });
+            }
+            else if (hasPos && visibleExtracts.Count > 0)
+            {
+                // Nothing picked: dotted line to the closest extract (the list is sorted by distance)
+                Point pYou = toCanvas(_lastLocation.X, _lastLocation.Z);
+                Point pDst = toCanvas(visibleExtracts[0].X, visibleExtracts[0].Z);
+                foreach (bool outline in new bool[] { true, false })
+                {
+                    double size = outline ? 6.5 : 4.0;
+                    _mapCanvas.Children.Add(new Line
+                    {
+                        X1 = pYou.X, Y1 = pYou.Y, X2 = pDst.X, Y2 = pDst.Y,
+                        Stroke = outline ? BrushFromHex("#CC000000") : AppleGreenBrush, StrokeThickness = size,
+                        StrokeDashArray = new DoubleCollection { 0, 9.0 / size }, // Gaps are counted in line widths
+                        StrokeDashCap = PenLineCap.Round, IsHitTestVisible = false
+                    });
+                }
             }
 
             // 8. Glowing YOU Pin + Exact Projected Vision Cone
@@ -2712,6 +3164,25 @@ namespace TarkovOverlay
             }
         }
 
+        private BitmapSource _smallMap;
+        private BitmapImage _smallMapFor;
+
+        // Shrinking the full 4096px image on every frame is slow, so the zoomed-out view uses a smaller copy
+        private BitmapSource GetMapSource(BitmapImage full, double drawW)
+        {
+            const double smallWidth = 1400.0;
+            if (full.PixelWidth <= smallWidth || drawW > smallWidth) return full;
+            if (_smallMapFor != full)
+            {
+                double k = smallWidth / full.PixelWidth;
+                BitmapSource scaled = new TransformedBitmap(full, new ScaleTransform(k, k));
+                _smallMap = new CachedBitmap(scaled, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                _smallMap.Freeze();
+                _smallMapFor = full;
+            }
+            return _smallMap;
+        }
+
         private void DrawFallbackGrid(double cw, double ch)
         {
             SolidColorBrush gridBrush = BrushFromHex("#14FFFFFF");
@@ -2767,9 +3238,10 @@ namespace TarkovOverlay
             List<MapExtractPoint> list = new List<MapExtractPoint>();
             if (_activeMap == null) return list;
 
-            foreach (MapExtractPoint ex in _activeMap.Extracts)
+            bool raidOnly = _extractFilter == "raid" && HasRaidExtracts();
+            foreach (MapExtractPoint ex in raidOnly ? _raidExtracts.Extracts : _activeMap.Extracts)
             {
-                if (_extractFilter == "pmc" && ex.Faction != "pmc" && ex.Faction != "shared") continue;
+                if ((_extractFilter == "pmc" || (_extractFilter == "raid" && !raidOnly)) && ex.Faction != "pmc" && ex.Faction != "shared") continue;
                 if (_extractFilter == "scav" && ex.Faction != "scav" && ex.Faction != "shared") continue;
                 list.Add(ex);
             }
@@ -2796,9 +3268,208 @@ namespace TarkovOverlay
             {
                 RebuildTaskList();
             }
+            else if (_activeBottomTab == "keys")
+            {
+                RebuildKeyList();
+            }
             else
             {
                 RebuildExtractList();
+            }
+        }
+
+        // ==================== KEYS ====================
+
+        private List<MapKey> GetFilteredKeys()
+        {
+            List<MapKey> list = new List<MapKey>();
+            if (_activeMap == null) return list;
+            foreach (MapKey k in _activeMap.Keys)
+            {
+                if (_keyFilter == "quest" && !k.IsQuestKey) continue;
+                if (_keySearchQuery.Length > 0 &&
+                    (k.Name + " " + k.ShortName + " " + k.Description + " " + k.QuestText).IndexOf(_keySearchQuery, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                list.Add(k);
+            }
+
+            bool hasPos = HasLivePositionOnActiveMap();
+            list.Sort(delegate(MapKey a, MapKey b)
+            {
+                int c = hasPos ? LockDistance(ClosestLock(a)).CompareTo(LockDistance(ClosestLock(b))) : 0;
+                return c != 0 ? c : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
+        }
+
+        private double LockDistance(MapLock l)
+        {
+            return Dist2D(_lastLocation.X, _lastLocation.Z, l.X, l.Z);
+        }
+
+        // The first one while your position is unknown
+        private MapLock ClosestLock(MapKey key)
+        {
+            MapLock best = key.Locks[0];
+            if (!HasLivePositionOnActiveMap()) return best;
+            foreach (MapLock l in key.Locks)
+            {
+                if (LockDistance(l) < LockDistance(best)) best = l;
+            }
+            return best;
+        }
+
+        private string LockDirectionText(MapLock l)
+        {
+            double up = l.Y - _lastLocation.Y;
+            return string.Format("{0:0}m {1}{2}", LockDistance(l),
+                BearingToCardinal(BearingBetween(_activeMap, _lastLocation.X, _lastLocation.Z, l.X, l.Z)),
+                Math.Abs(up) < 2.5 ? "" : string.Format(" · {0:0}m {1}", Math.Abs(up), up > 0 ? "up" : "down"));
+        }
+
+        private void SelectKey(MapKey key, bool zoomToLock)
+        {
+            _selectedExtract = null;
+            _selectedTask = null;
+            _selectedKey = key;
+            MapVisualMeta meta = MapImageService.GetMeta(_activeMap.NormalizedName);
+            if (zoomToLock && meta != null)
+            {
+                MapLock l = ClosestLock(key);
+                _viewMapName = _activeMap.NormalizedName;
+                if (_zoom < 5) _zoom = 5;
+                meta.WorldToImageUV(l.X, l.Z, out _viewU, out _viewV);
+            }
+            RefreshMapAndLists();
+        }
+
+        private void DrawKeyLocks(Func<double, double, Point> toCanvas, double cw, double ch, double topPad, double bottomPad)
+        {
+            bool showAll = _showKeysLayer || (_isSheetExpanded && _activeBottomTab == "keys");
+            List<MapKey> keys = showAll ? GetFilteredKeys() : new List<MapKey>();
+            if (_selectedKey != null)
+            {
+                keys.Remove(_selectedKey);
+                keys.Add(_selectedKey); // Last, so it is on top
+            }
+            foreach (MapKey key in keys)
+            {
+                MapKey captured = key;
+                bool isSel = key == _selectedKey;
+                SolidColorBrush color = key.IsQuestKey ? ApplePurpleBrush : AppleYellowBrush;
+                foreach (MapLock l in key.Locks)
+                {
+                    Point p = toCanvas(l.X, l.Z);
+                    if (p.X < -30 || p.X > cw + 30 || p.Y < -30 || p.Y > ch + 30) continue;
+                    double size = isSel ? 12 : 8;
+                    Rectangle mark = new Rectangle
+                    {
+                        Width = size,
+                        Height = size,
+                        RadiusX = 2,
+                        RadiusY = 2,
+                        Fill = color,
+                        Stroke = isSel ? Brushes.White : Brushes.Black,
+                        StrokeThickness = isSel ? 1.8 : 1.2,
+                        Cursor = Cursors.Hand,
+                        ToolTip = key.Name + (l.IsTrunk ? " (car trunk)" : "") + (key.IsQuestKey ? "\n" + key.QuestText : "")
+                    };
+                    mark.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+                    {
+                        e.Handled = true;
+                        _activeBottomTab = "keys";
+                        SelectKey(captured, false);
+                    };
+                    Canvas.SetLeft(mark, p.X - size * 0.5);
+                    Canvas.SetTop(mark, p.Y - size * 0.5);
+                    _mapCanvas.Children.Add(mark);
+
+                    if (!isSel) continue;
+                    Border label = new Border
+                    {
+                        Background = BrushFromHex("#EC000000"),
+                        BorderBrush = color,
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(5),
+                        Padding = new Thickness(4.5, 1, 4.5, 1),
+                        IsHitTestVisible = false,
+                        Child = new TextBlock { Text = key.Name, FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White }
+                    };
+                    label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    Canvas.SetLeft(label, Math.Max(10, Math.Min(cw - label.DesiredSize.Width - 10, p.X + 10)));
+                    Canvas.SetTop(label, Math.Max(topPad + 2, Math.Min(ch - bottomPad - 18, p.Y - 9)));
+                    _mapCanvas.Children.Add(label);
+                }
+            }
+        }
+
+        private void RebuildKeyList()
+        {
+            List<MapKey> keys = GetFilteredKeys();
+            if (keys.Count == 0)
+            {
+                _bottomListPanel.Children.Add(new TextBlock
+                {
+                    Text = _activeMap.Keys.Count == 0 ? "No key data for " + _activeMap.Name + "." : "No matching keys on " + _activeMap.Name + ".",
+                    FontSize = 11.5,
+                    Foreground = TextSecondaryBrush,
+                    Margin = new Thickness(8, 12, 8, 8)
+                });
+                return;
+            }
+
+            bool hasPos = HasLivePositionOnActiveMap();
+            foreach (MapKey key in keys)
+            {
+                MapKey captured = key;
+                Brush restBg = key == _selectedKey ? BgRowSelectedYellowBrush : Brushes.Transparent;
+                Border row = new Border
+                {
+                    Background = restBg,
+                    BorderBrush = RowHairlineBrush,
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Cursor = Cursors.Hand
+                };
+                row.MouseEnter += delegate { row.Background = BgRowHoverBrush; };
+                row.MouseLeave += delegate { row.Background = restBg; };
+                row.MouseLeftButtonUp += delegate
+                {
+                    SetSheetExpanded(false);
+                    SelectKey(captured, true);
+                };
+
+                StackPanel stack = new StackPanel();
+                DockPanel top = new DockPanel();
+                if (hasPos)
+                {
+                    TextBlock right = new TextBlock
+                    {
+                        Text = LockDirectionText(ClosestLock(key)),
+                        FontSize = 11,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = TextSecondaryBrush,
+                        Margin = new Thickness(12, 0, 0, 0)
+                    };
+                    DockPanel.SetDock(right, Dock.Right);
+                    top.Children.Add(right);
+                }
+                TextBlock title = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = TextPrimaryBrush, TextTrimming = TextTrimming.CharacterEllipsis };
+                title.Inlines.Add(key.Name);
+                if (key.IsQuestKey) title.Inlines.Add(new System.Windows.Documents.Run("  QUEST") { FontSize = 9.5, Foreground = ApplePurpleBrush });
+                if (key.Locks[0].IsTrunk) title.Inlines.Add(new System.Windows.Documents.Run("  CAR TRUNK") { FontSize = 9.5, Foreground = TextMutedBrush });
+                if (key.Locks.Count > 1) title.Inlines.Add(new System.Windows.Documents.Run("  " + key.Locks.Count + " LOCKS") { FontSize = 9.5, Foreground = TextMutedBrush });
+                top.Children.Add(title);
+                stack.Children.Add(top);
+                if (key.Description.Length > 0)
+                {
+                    stack.Children.Add(new TextBlock { Text = key.Description, FontSize = 10.5, Foreground = TextSecondaryBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+                }
+                if (key.IsQuestKey)
+                {
+                    stack.Children.Add(new TextBlock { Text = key.QuestText, FontSize = 10.5, Foreground = ApplePurpleBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0) });
+                }
+                row.Child = stack;
+                _bottomListPanel.Children.Add(row);
             }
         }
 
@@ -2843,6 +3514,7 @@ namespace TarkovOverlay
                 row.MouseLeftButtonUp += delegate
                 {
                     _selectedTask = null;
+                    _selectedKey = null;
                     _selectedExtract = captured;
                     SetSheetExpanded(false);
                     RefreshMapAndLists();
@@ -2956,6 +3628,7 @@ namespace TarkovOverlay
                 row.MouseLeave += delegate { row.Background = capturedRestBg; };
                 row.MouseLeftButtonUp += delegate
                 {
+                    _selectedKey = null;
                     _selectedExtract = null;
                     _selectedTask = captured;
                     SetSheetExpanded(false);

@@ -44,6 +44,7 @@ namespace TarkovOverlay
         private readonly HoverOcrScanner _scanner;
         private readonly ScreenshotWatcher _screenshotWatcher;
         private readonly TarkovLogWatcher _logWatcher;
+        private readonly ExtractListReader _extractReader;
         private readonly MapWindow _mapWindow;
 
         private HwndSource _hwndSource;
@@ -81,11 +82,16 @@ namespace TarkovOverlay
         private TextBlock _secondaryRightText;
         private TextBlock _extraHintText;
 
-        public OverlayWindow()
+        private readonly bool _showMapOnStart;
+
+        public OverlayWindow(bool showMapOnStart)
         {
+            _showMapOnStart = showMapOnStart;
             _state = StateStore.Load();
             _scanner = new HoverOcrScanner();
+            _isPaused = !_state.HoverPricesEnabled;
             _mapWindow = new MapWindow(_state);
+            _mapWindow.PriceToggleRequested += TogglePause;
 
             _screenshotWatcher = new ScreenshotWatcher();
             _screenshotWatcher.AutoDeleteAfterRead = _state.AutoDeleteScreenshots;
@@ -95,7 +101,14 @@ namespace TarkovOverlay
                 _screenshotWatcher.AutoDeleteAfterRead = enabled;
             };
 
+            _extractReader = new ExtractListReader(delegate(List<string> lines)
+            {
+                return Dispatcher.Invoke(new Func<bool>(delegate { return _mapWindow.ApplyExtractList(lines); }));
+            });
+            _screenshotWatcher.ReadPicture = _extractReader.ReadScreenshot;
+
             _logWatcher = new TarkovLogWatcher();
+            _logWatcher.RaidStarting += _extractReader.WatchRaidStart;
             _logWatcher.RaidMapDetected += OnLogRaidMapDetected;
             _logWatcher.RaidEnded += OnLogRaidEnded;
 
@@ -169,6 +182,11 @@ namespace TarkovOverlay
             }
             LoadCatalogAsync(false);
             LoadMapsAsync();
+            if (_showMapOnStart) _mapWindow.ShowWhenReady();
+            if (!_scanner.IsAvailable)
+            {
+                ShowTrayBalloon("Item detection is off", "Windows has no OCR language installed. Add one in Settings > Time & language > Language, then restart the overlay.");
+            }
             _screenshotWatcher.Start();
             _logWatcher.Start();
             StartHoverScannerLoop();
@@ -192,6 +210,7 @@ namespace TarkovOverlay
 
         private void OnLogRaidEnded()
         {
+            _extractReader.StopWatching();
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 _mapWindow.OnRaidEndedFromLog();
@@ -248,6 +267,7 @@ namespace TarkovOverlay
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
             }
+            if (_extractReader != null) _extractReader.Dispose();
             if (_scanner != null) _scanner.Dispose();
             if (_mapWindow != null)
             {
@@ -528,9 +548,18 @@ namespace TarkovOverlay
                 }
             }
 
+            List<string> hints = new List<string>();
+            if (item.HasFleaPrice)
+            {
+                hints.Add(string.Format("Flea after fee ≈ {0} · price seen {1}", FormatRub(item.FleaNetPrice), FormatAge(item.LastScanUtc)));
+            }
             if (item.IsGun && !item.IsPreset)
             {
-                _extraHintText.Text = "100% stock build · Inspect gun + F10 for custom mods";
+                hints.Add("100% stock build · Inspect gun + F10 for custom mods");
+            }
+            if (hints.Count > 0)
+            {
+                _extraHintText.Text = string.Join("\n", hints.ToArray());
                 _extraHintText.Visibility = Visibility.Visible;
             }
             else
@@ -698,10 +727,13 @@ namespace TarkovOverlay
                 try
                 {
                     CatalogRefreshResult refresh = await TarkovApiService.RefreshIfChangedAsync(mode, false, 3.0);
-                    if (!refresh.Changed || refresh.Items == null || _state.GameMode != mode) return;
+                    if (refresh.Items == null || _state.GameMode != mode) return;
+                    if (!refresh.Changed && _matcher != null) return;
 
                     ItemMatcher updatedMatcher = new ItemMatcher(refresh.Items);
+                    if (_state.GameMode != mode) return;
                     _matcher = updatedMatcher;
+                    MemoryTrim.Schedule();
 
                     FleaItemResult updatedItem = FindItemById(refresh.Items, hoveredItemId);
                     Dispatcher.BeginInvoke(new Action(delegate
@@ -765,6 +797,7 @@ namespace TarkovOverlay
             _autoRefreshTimer.Interval = TimeSpan.FromMinutes(1);
             _autoRefreshTimer.Tick += delegate
             {
+                if (_isPaused && _matcher != null) return;
                 TriggerLiveHoverRefresh(_currentItem != null ? _currentItem.Id : null, _matchedCursorX, _matchedCursorY);
             };
             _autoRefreshTimer.Start();
@@ -783,6 +816,9 @@ namespace TarkovOverlay
                 bool scannedSinceMove = false;
                 bool lastScanMatched = false;
                 int consecutiveMisses = 0;
+                int stillScans = 0;
+                long lastHash = 0;
+                ItemMatcher lastMatcher = null;
 
                 while (!ct.IsCancellationRequested)
                 {
@@ -790,12 +826,16 @@ namespace TarkovOverlay
                     {
                         if (_isPaused || _isPreviewActive || _matcher == null || !_scanner.IsAvailable)
                         {
+                            lastHash = 0;
                             Thread.Sleep(200);
                             continue;
                         }
 
-                        if (!IsCursorVisible())
+                        // Only read the screen while Tarkov is the active window
+                        if (!IsCursorVisible() || !NativeMethods.IsTarkovForeground())
                         {
+                            lastHash = 0;
+                            stillScans = 0;
                             if (_currentItem != null) Dispatcher.BeginInvoke(new Action(HideTooltip));
                             scannedSinceMove = false;
                             lastScanMatched = false;
@@ -813,6 +853,7 @@ namespace TarkovOverlay
                         // Keep cursor price tooltips strictly off the 2nd monitor (only your spawn location appears there!)
                         if (Forms.Screen.AllScreens.Length > 1 && !Forms.Screen.FromPoint(new Drawing.Point(pt.X, pt.Y)).Primary)
                         {
+                            lastHash = 0;
                             if (_currentItem != null) Dispatcher.BeginInvoke(new Action(HideTooltip));
                             scannedSinceMove = false;
                             lastScanMatched = false;
@@ -826,6 +867,8 @@ namespace TarkovOverlay
                             lastScanX = pt.X;
                             lastScanY = pt.Y;
                             lastMoveUtc = DateTime.UtcNow;
+                            lastHash = 0;
+                            stillScans = 0;
                             scannedSinceMove = false;
                             lastScanMatched = false;
                             Thread.Sleep(45);
@@ -841,7 +884,15 @@ namespace TarkovOverlay
 
                         if (scannedSinceMove)
                         {
-                            Thread.Sleep(lastScanMatched ? 260 : 110);
+                            // Quick re-checks while the game's own tooltip fades in, then about once a second
+                            int waitMs = stillScans >= 6 ? 900 : (lastScanMatched ? 260 : 110);
+                            for (int waited = 0; waited < waitMs; waited += 50)
+                            {
+                                Thread.Sleep(50);
+                                NativeMethods.POINT ptWait;
+                                if (NativeMethods.GetCursorPos(out ptWait) &&
+                                    (Math.Abs(ptWait.X - lastScanX) > 5 || Math.Abs(ptWait.Y - lastScanY) > 5)) break;
+                            }
                             if (ct.IsCancellationRequested || _isPaused || _isPreviewActive || !IsCursorVisible()) continue;
 
                             NativeMethods.POINT ptCheck;
@@ -854,7 +905,11 @@ namespace TarkovOverlay
                         ItemMatcher matcher = _matcher;
                         if (matcher == null) continue;
 
-                        ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, null);
+                        ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, null, matcher == lastMatcher ? lastHash : 0);
+                        stillScans++;
+                        lastHash = scan.PixelHash;
+                        lastMatcher = matcher;
+                        if (scan.Unchanged) continue; // Nothing on screen changed: keep the current result, skip OCR
                         FleaItemResult matched = matcher.MatchFromSegments(scan.RawPassSegments);
                         if (matched == null) matched = matcher.MatchFromSegments(scan.ContrastPassSegments);
                         scannedSinceMove = true;
@@ -914,15 +969,17 @@ namespace TarkovOverlay
             try
             {
                 List<FleaItemResult> catalog = await TarkovApiService.EnsureCatalogLoadedAsync(mode, forceRefresh);
+                if (_state.GameMode != mode) return;
                 ItemMatcher matcher = new ItemMatcher(catalog);
                 _matcher = matcher;
+                MemoryTrim.Schedule();
 
                 UpdateTrayTooltip(string.Format("EFT Overlay ({0}) - {1} items (live sync)", label, matcher.SellableItemCount));
                 if (!forceRefresh)
                 {
                     ShowTrayBalloon(
                         "EFT Dynamic Island Overlay Ready (" + label + ")",
-                        "Hover any item for live Flea/Trader prices · Press PrintScreen in-raid to pop up your Spawn & Extract Map on Monitor 2!");
+                        "Price checker is " + (_isPaused ? "off (F8 turns it on)" : "on (F8 turns it off)") + " · Press your Tarkov screenshot key in a raid to see where you are.");
                 }
             }
             catch (Exception ex)
@@ -934,15 +991,25 @@ namespace TarkovOverlay
 
         private async void LoadMapsAsync()
         {
-            try
+            string mode = _state.GameMode;
+            while (_state.GameMode == mode && (_scanCts == null || !_scanCts.IsCancellationRequested))
             {
-                List<TarkovMapData> maps = await MapDataService.LoadMapsAsync(_state.GameMode);
-                Dispatcher.BeginInvoke(new Action(delegate
+                List<TarkovMapData> maps = null;
+                try
+                {
+                    maps = await MapDataService.LoadMapsAsync(mode);
+                }
+                catch { }
+
+                if (_state.GameMode != mode) return;
+                if (maps != null && maps.Count > 0)
                 {
                     _mapWindow.SetMaps(maps);
-                }));
+                    MemoryTrim.Schedule();
+                    return;
+                }
+                await Task.Delay(30000);
             }
-            catch { }
         }
 
         private void InitTrayIcon()
@@ -969,7 +1036,7 @@ namespace TarkovOverlay
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
-            _pauseMenuItem = new Forms.ToolStripMenuItem("Pause Hover Detection (F8)");
+            _pauseMenuItem = new Forms.ToolStripMenuItem(PriceMenuText());
             _pauseMenuItem.Click += delegate { Dispatcher.Invoke(new Action(TogglePause)); };
             menu.Items.Add(_pauseMenuItem);
 
@@ -1030,23 +1097,32 @@ namespace TarkovOverlay
             StateStore.Save(_state);
             _pvpMenuItem.Checked = (mode != "pve");
             _pveMenuItem.Checked = (mode == "pve");
+            _matcher = null; // Never show the old mode's prices under the new label
             HideTooltip();
             LoadCatalogAsync(false);
+            LoadMapsAsync();
+        }
+
+        private string PriceMenuText()
+        {
+            return _isPaused ? "Turn Price Checker On (F8)" : "Turn Price Checker Off (F8)";
         }
 
         private void TogglePause()
         {
             _isPaused = !_isPaused;
+            _state.HoverPricesEnabled = !_isPaused;
+            StateStore.Save(_state);
+            _mapWindow.RefreshPriceButton();
             if (_isPaused)
             {
                 HideTooltip();
-                _pauseMenuItem.Text = "Resume Hover Detection (F8)";
-                ShowTrayBalloon("EFT Overlay Paused", "Hover price detection paused. Press F8 to resume.");
+                _pauseMenuItem.Text = PriceMenuText();
             }
             else
             {
-                _pauseMenuItem.Text = "Pause Hover Detection (F8)";
-                ShowTrayBalloon("EFT Overlay Active", "Hover over any item to compare Flea vs Trader.");
+                _pauseMenuItem.Text = PriceMenuText();
+                TriggerLiveHoverRefresh(null, 0, 0); // Prices are not kept fresh while the checker is off
             }
         }
 
@@ -1132,14 +1208,13 @@ namespace TarkovOverlay
                     NativeMethods.GetCursorPos(out pt);
                     bool cursorVis = IsCursorVisible();
                     string debugDir = System.IO.Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                        ".gemini", "antigravity", "scratch", "tarkov-overlay");
-                    if (!System.IO.Directory.Exists(debugDir)) debugDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TarkovFleaOverlay");
+                    System.IO.Directory.CreateDirectory(debugDir);
 
                     string pngPath = System.IO.Path.Combine(debugDir, "last_capture.png");
                     string logPath = System.IO.Path.Combine(debugDir, "debug.log");
 
-                    ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, pngPath);
+                    ScanCaptureResult scan = _scanner.CaptureAndReadNearCursor(pt.X, pt.Y, pngPath, 0);
                     ItemMatcher m = _matcher;
                     FleaItemResult hitRaw = m != null ? m.MatchFromSegments(scan.RawPassSegments) : null;
                     FleaItemResult hitContrast = (hitRaw == null && m != null) ? m.MatchFromSegments(scan.ContrastPassSegments) : null;
@@ -1191,6 +1266,15 @@ namespace TarkovOverlay
                     ShowTrayBalloon("Debug Snapshot Error", ex.Message);
                 }
             });
+        }
+
+        private static string FormatAge(DateTime? scanUtc)
+        {
+            if (!scanUtc.HasValue) return "at unknown time";
+            double min = Math.Max(0.0, (DateTime.UtcNow - scanUtc.Value).TotalMinutes);
+            if (min < 60) return string.Format("{0:0} min ago", min);
+            if (min < 48 * 60) return string.Format("{0:0} h ago", min / 60);
+            return string.Format("{0:0} days ago", min / 1440);
         }
 
         private string FormatTraderPriceString(FleaItemResult item)

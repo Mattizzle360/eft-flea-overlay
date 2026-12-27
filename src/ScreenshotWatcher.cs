@@ -25,6 +25,9 @@ namespace TarkovOverlay
             @"_(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)_(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)_",
             RegexOptions.Compiled);
 
+        // Exact name of a screenshot taken outside a raid, e.g. "2026-12-26[15-33] (0).png"
+        private static readonly Regex MenuShotRegex = new Regex(@"^\d{4}-\d{2}-\d{2}\[\d{2}-\d{2}\] \(\d+\)\.png$", RegexOptions.Compiled);
+
         private readonly List<string> _candidateDirs = new List<string>();
         private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
         private readonly HashSet<string> _attachedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -35,6 +38,7 @@ namespace TarkovOverlay
 
         public bool AutoDeleteAfterRead { get; set; }
         public event Action<ScreenshotLocation> LocationDetected;
+        public Action<string> ReadPicture { get; set; } // Gets each raid screenshot before it is deleted
 
         public ScreenshotWatcher()
         {
@@ -135,7 +139,11 @@ namespace TarkovOverlay
             }
 
             ScreenshotLocation loc = ParseFilename(fullPath);
-            if (loc == null) return;
+            if (loc == null)
+            {
+                if (AutoDeleteAfterRead && MenuShotRegex.IsMatch(Path.GetFileName(fullPath))) FinishSoon(fullPath, null, true);
+                return;
+            }
 
             Action<ScreenshotLocation> handler = LocationDetected;
             if (handler != null)
@@ -143,15 +151,34 @@ namespace TarkovOverlay
                 handler(loc);
             }
 
-            if (AutoDeleteAfterRead)
+            FinishSoon(fullPath, ReadPicture, AutoDeleteAfterRead);
+        }
+
+        private void FinishSoon(string path, Action<string> read, bool delete)
+        {
+            if (read == null && !delete) return;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                string pathToDelete = fullPath;
-                ThreadPool.QueueUserWorkItem(delegate
+                for (int attempt = 0; attempt < 5; attempt++)
                 {
-                    Thread.Sleep(600);
-                    try { if (File.Exists(pathToDelete)) File.Delete(pathToDelete); } catch { }
-                });
-            }
+                    Thread.Sleep(600); // Tarkov may still be writing the file
+                    if (read != null)
+                    {
+                        try { read(path); }
+                        catch { if (attempt < 2) continue; }
+                        read = null;
+                    }
+                    if (!delete) return;
+                    try
+                    {
+                        File.Delete(path);
+                        // Tarkov can reuse the name within the same minute
+                        lock (_seenFiles) _seenFiles.Remove(path);
+                        return;
+                    }
+                    catch { }
+                }
+            });
         }
 
         public static ScreenshotLocation ParseFilename(string filePath)
